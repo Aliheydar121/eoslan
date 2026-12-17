@@ -466,11 +466,13 @@ public final class EosLanClient implements ClientModInitializer {
     }
 
     private static void handleConnectClosed(String message) {
-        if (join != null && join.phase != JoinPhase.WAIT_EOS && join.phase != JoinPhase.CONNECTING) {
-            if (join.phase == JoinPhase.MINECRAFT_CONNECTING) {
-                join.phase = JoinPhase.FAILED;
-                join.error = message;
-            }
+        if (join != null && join.phase == JoinPhase.FAILED) {
+            // A late close notification must not overwrite the original failure reason.
+            return;
+        }
+        if (join != null && join.phase == JoinPhase.MINECRAFT_CONNECTING) {
+            join.phase = JoinPhase.FAILED;
+            join.error = message;
         }
         if (pendingMinecraftJoin || inEosWorld) {
             LOGGER.warn("EOSLAN tunnel closed: {}", message);
@@ -480,8 +482,6 @@ public final class EosLanClient implements ClientModInitializer {
                 NativeBridge.nativeCancelConnect();
             }
             join = null;
-        } else if (join != null && join.phase == JoinPhase.FAILED) {
-            join.error = message;
         }
     }
 

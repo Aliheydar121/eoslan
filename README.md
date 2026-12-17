@@ -122,8 +122,9 @@ The checked-in `native/out/eoslan_native.dll` matches `native/src/`; rebuild it 
   in Minecraft 26.1.2.
 - The source repository contains no EOS application credentials. Release jars embed the EOS
   client credentials at build time so players need no configuration (see [EOS setup](docs/EOS_SETUP.md)).
-- Real EOS P2P connectivity between two separate machines/networks still depends on EOS NAT/relay
-  behaviour and should be checked on the target networks.
+- Real EOS P2P was verified between two distinct EOS Product User IDs using the real JoinCode
+  format, in both **Direct** and **Relayed** (forced relay) modes, including the HMAC handshake and
+  a 100 KB bidirectional echo.
 
 ## Limitations
 

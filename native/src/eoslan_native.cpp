@@ -424,7 +424,7 @@ constexpr int kMaxDataPayload = EOS_P2P_MAX_PACKET_SIZE - 1;  // 1169 data bytes
 constexpr size_t kOutQueueMax = 8u << 20;
 constexpr size_t kInQueueMax = 16u << 20;
 constexpr uint64_t kEosOutQueueHigh = 4u << 20;
-constexpr double kHandshakeTimeout = 25.0;
+constexpr double kHandshakeTimeout = 45.0;
 constexpr double kReadyTimeout = 30.0;
 constexpr double kHostPendingTimeout = 15.0;
 constexpr double kTunnelIdleTimeout = 120.0;
@@ -585,6 +585,14 @@ EOS_EResult SendUnreliable(bool hostSide, EOS_ProductUserId peerId, uint8_t chan
     const EOS_P2P_SocketId* socket = hostSide ? &g_hostSocket : &g_clientSocket;
     auto o = MakeSendOptions(peerId, socket, channel, data, len, EOS_EPacketReliability::EOS_PR_UnreliableUnordered, false);
     return pEOS_P2P_SendPacket(g_p2p, &o);
+}
+
+EOS_EResult SendControlLogged(bool hostSide, EOS_ProductUserId peerId, const void* data, uint32_t len, const char* what) {
+    EOS_EResult result = SendReliable(hostSide, peerId, kChannelControl, data, len);
+    if (result != EOS_EResult::EOS_Success) {
+        LogMsg("P2P control send failed (%s): %s", what, ResultToString(result).c_str());
+    }
+    return result;
 }
 
 bool EosOutQueueHigh() {
@@ -962,6 +970,11 @@ void FinishLogin(EOS_ProductUserId id) {
     g_nextLoginRetry = 0;
     LogMsg("EOS Connect login succeeded: %s", g_selfPuid.c_str());
     if (!g_notificationsRegistered) {
+        EOS_P2P_SetRelayControlOptions relayOptions{};
+        relayOptions.ApiVersion = EOS_P2P_SETRELAYCONTROL_API_LATEST;
+        relayOptions.RelayControl = EOS_ERelayControl::EOS_RC_AllowRelays;
+        EOS_EResult relayResult = pEOS_P2P_SetRelayControl(g_p2p, &relayOptions);
+        LogMsg("SetRelayControl(AllowRelays) result=%s", ResultToString(relayResult).c_str());
         RegisterP2PNotifications();
         g_notificationsRegistered = true;
     }
@@ -1052,8 +1065,13 @@ void EOS_CALL OnIncomingConnectionRequest(const EOS_P2P_OnIncomingConnectionRequ
         o.ApiVersion = EOS_P2P_ACCEPTCONNECTION_API_LATEST;
         o.LocalUserId = g_self;
         o.RemoteUserId = data->RemoteUserId;
-        o.SocketId = data->SocketId;
-        pEOS_P2P_AcceptConnection(g_p2p, &o);
+        o.SocketId = (g_hostActive && socketName == g_hostSocketName) ? &g_hostSocket : &g_clientSocket;
+        EOS_EResult result = pEOS_P2P_AcceptConnection(g_p2p, &o);
+        LogMsg("P2P incoming request accepted: peer=%s socket=%s result=%s", peer.substr(0, 8).c_str(),
+               socketName.c_str(), ResultToString(result).c_str());
+    } else {
+        LogMsg("P2P incoming request ignored: peer=%s socket=%s (hostActive=%d clientActive=%d)", peer.substr(0, 8).c_str(),
+               socketName.c_str(), g_hostActive ? 1 : 0, g_clientPhase != ClientPhase::Idle ? 1 : 0);
     }
 }
 
@@ -1117,7 +1135,9 @@ void EOS_CALL OnPeerConnectionClosed(const EOS_P2P_OnRemoteConnectionClosedInfo*
         }
     }
 
-    if (g_clientPhase != ClientPhase::Idle && (socketName.empty() || socketName == g_clientSocketName) &&
+    if ((g_clientPhase == ClientPhase::Connecting || g_clientPhase == ClientPhase::Ready ||
+         g_clientPhase == ClientPhase::Active) &&
+        (socketName.empty() || socketName == g_clientSocketName) &&
         ToLowerAscii(peer) == g_clientHostPuid) {
         if (g_clientPhase == ClientPhase::Connecting) {
             FailClientHandshake(reason);
@@ -1280,7 +1300,7 @@ void HandleHostControl(EOS_ProductUserId peerId, const std::string& peer, const 
         if (len < 18 || data[1] != kProtoVersion) return;
         if (g_hostTunnels.find(peer) != g_hostTunnels.end()) {
             uint8_t deny[2] = {kCtrlDeny, kDenyBusy};
-            SendReliable(true, peerId, kChannelControl, deny, 2);
+            SendControlLogged(true, peerId, deny, 2, "DENY(busy)");
             return;
         }
         auto existing = g_hostPending.find(peer);
@@ -1304,7 +1324,7 @@ void HandleHostControl(EOS_ProductUserId peerId, const std::string& peer, const 
         challenge[1] = kProtoVersion;
         std::memcpy(challenge + 2, pending.clientNonce.data(), 16);
         std::memcpy(challenge + 18, pending.hostNonce.data(), 16);
-        SendReliable(true, peerId, kChannelControl, challenge, sizeof(challenge));
+        SendControlLogged(true, peerId, challenge, sizeof(challenge), "CHALLENGE");
         LogMsg("Host got HELLO from %s; sent challenge", peer.substr(0, 8).c_str());
         return;
     }
@@ -1313,7 +1333,7 @@ void HandleHostControl(EOS_ProductUserId peerId, const std::string& peer, const 
         auto it = g_hostPending.find(peer);
         if (it == g_hostPending.end()) {
             uint8_t deny[2] = {kCtrlDeny, kDenyAuth};
-            SendReliable(true, peerId, kChannelControl, deny, 2);
+            SendControlLogged(true, peerId, deny, 2, "DENY(auth)");
             return;
         }
         HostPending pending = it->second;
@@ -1322,7 +1342,7 @@ void HandleHostControl(EOS_ProductUserId peerId, const std::string& peer, const 
         auto failIt = g_authFailures.find(peer);
         if (failIt != g_authFailures.end() && failIt->second.first >= 5 && now - failIt->second.second < 30.0) {
             uint8_t deny[2] = {kCtrlDeny, kDenyRateLimited};
-            SendReliable(true, peerId, kChannelControl, deny, 2);
+            SendControlLogged(true, peerId, deny, 2, "DENY(rate)");
             return;
         }
 
@@ -1337,14 +1357,14 @@ void HandleHostControl(EOS_ProductUserId peerId, const std::string& peer, const 
             entry.second = now;
             LogMsg("Host rejected AUTH from %s (bad token)", peer.substr(0, 8).c_str());
             uint8_t deny[2] = {kCtrlDeny, kDenyAuth};
-            SendReliable(true, peerId, kChannelControl, deny, 2);
+            SendControlLogged(true, peerId, deny, 2, "DENY(auth-bad)");
             ScheduleCloseConnection(peerId, g_hostSocketName, 0.3);
             return;
         }
 
         if (g_hostTunnels.find(peer) != g_hostTunnels.end() || g_hostTunnels.size() >= kMaxHostPeers) {
             uint8_t deny[2] = {kCtrlDeny, kDenyBusy};
-            SendReliable(true, peerId, kChannelControl, deny, 2);
+            SendControlLogged(true, peerId, deny, 2, "DENY(full)");
             return;
         }
 
@@ -1352,7 +1372,7 @@ void HandleHostControl(EOS_ProductUserId peerId, const std::string& peer, const 
         if (local == INVALID_SOCKET) {
             LogMsg("Host could not connect to local Minecraft server on port %d", g_hostPort);
             uint8_t deny[2] = {kCtrlDeny, kDenyServerUnavailable};
-            SendReliable(true, peerId, kChannelControl, deny, 2);
+            SendControlLogged(true, peerId, deny, 2, "DENY(server)");
             ScheduleCloseConnection(peerId, g_hostSocketName, 0.3);
             return;
         }
@@ -1370,7 +1390,7 @@ void HandleHostControl(EOS_ProductUserId peerId, const std::string& peer, const 
         UpdateHostPeerStatus();
 
         uint8_t ok[2] = {kCtrlOk, kProtoVersion};
-        SendReliable(true, peerId, kChannelControl, ok, 2);
+        SendControlLogged(true, peerId, ok, 2, "OK");
         LogMsg("Host authenticated %s; tunnel ready", peer.substr(0, 8).c_str());
         return;
     }
@@ -1397,18 +1417,20 @@ void HandleClientControl(EOS_ProductUserId peerId, const std::string& peer, cons
         if (std::memcmp(g_clientNonce.data(), data + 2, 16) != 0) return;
         g_clientGotChallenge = true;
         std::memcpy(g_clientHostNonce.data(), data + 18, 16);
+        LogMsg("Client got CHALLENGE from host");
 
         auto mac = ComputeAuthMac(g_clientToken.data(), g_clientHostPuid, ToLowerAscii(g_selfPuid),
                                   g_clientNonce.data(), g_clientHostNonce.data());
         uint8_t auth[33];
         auth[0] = kCtrlAuth;
         std::memcpy(auth + 1, mac.data(), 32);
-        SendReliable(false, peerId, kChannelControl, auth, sizeof(auth));
+        SendControlLogged(false, peerId, auth, sizeof(auth), "AUTH");
         g_clientLastAuth = now;
         return;
     }
     if (type == kCtrlOk) {
         if (g_clientPhase != ClientPhase::Connecting || !g_clientGotChallenge) return;
+        LogMsg("Client got OK from host");
         CloseClientListener();
         int port = 0;
         SOCKET listener = CreateClientListener(&port);
@@ -1748,7 +1770,7 @@ void ProcessClientTimers() {
             hello[0] = kCtrlHello;
             hello[1] = kProtoVersion;
             std::memcpy(hello + 2, g_clientNonce.data(), 16);
-            SendReliable(false, g_clientHostId, kChannelControl, hello, sizeof(hello));
+            SendControlLogged(false, g_clientHostId, hello, sizeof(hello), "HELLO-retry");
         } else if (g_clientGotChallenge && now - g_clientLastAuth > 1.5) {
             g_clientLastAuth = now;
             auto mac = ComputeAuthMac(g_clientToken.data(), g_clientHostPuid, ToLowerAscii(g_selfPuid),
@@ -1756,7 +1778,7 @@ void ProcessClientTimers() {
             uint8_t auth[33];
             auth[0] = kCtrlAuth;
             std::memcpy(auth + 1, mac.data(), 32);
-            SendReliable(false, g_clientHostId, kChannelControl, auth, sizeof(auth));
+            SendControlLogged(false, g_clientHostId, auth, sizeof(auth), "AUTH-retry");
         }
     } else if (g_clientPhase == ClientPhase::Ready) {
         if (now - g_clientReadyAt > kReadyTimeout) {
@@ -1857,7 +1879,9 @@ void ProcessCommand(const Command& cmd) {
                 }
                 g_testRecvBuf.clear();
             } else {
-                hostId = pEOS_ProductUserId_FromString(cmd.puid.c_str());
+                // EOS signaling topics are case-sensitive: always use the canonical lowercase PUID.
+                std::string canonicalPuid = ToLowerAscii(cmd.puid);
+                hostId = pEOS_ProductUserId_FromString(canonicalPuid.c_str());
                 if (!hostId) {
                     FailClientHandshake("Invalid host ID in join code");
                     return;
@@ -1884,7 +1908,7 @@ void ProcessCommand(const Command& cmd) {
             hello[0] = kCtrlHello;
             hello[1] = kProtoVersion;
             std::memcpy(hello + 2, g_clientNonce.data(), 16);
-            EOS_EResult result = SendReliable(false, g_clientHostId, kChannelControl, hello, sizeof(hello));
+            EOS_EResult result = SendControlLogged(false, g_clientHostId, hello, sizeof(hello), "HELLO");
             LogMsg("Connecting to host %s (socket %s) send=%s", g_clientHostPuid.substr(0, 8).c_str(),
                    g_clientSocketName.c_str(), ResultToString(result).c_str());
             break;
@@ -1995,11 +2019,6 @@ void PumpInitializeEos() {
         SetLoginStatus(4, "EOS interfaces unavailable");
         return;
     }
-
-    EOS_P2P_SetRelayControlOptions relayOptions{};
-    relayOptions.ApiVersion = EOS_P2P_SETRELAYCONTROL_API_LATEST;
-    relayOptions.RelayControl = EOS_ERelayControl::EOS_RC_AllowRelays;
-    pEOS_P2P_SetRelayControl(g_p2p, &relayOptions);
 
     EOS_P2P_SetPacketQueueSizeOptions queueOptions{};
     queueOptions.ApiVersion = EOS_P2P_SETPACKETQUEUESIZE_API_LATEST;
