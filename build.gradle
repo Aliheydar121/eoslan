@@ -1,0 +1,72 @@
+plugins {
+	id 'net.fabricmc.fabric-loom' version '1.20.2'
+	id 'java'
+}
+
+version = project.mod_version
+group = project.maven_group
+
+base {
+	archivesName = project.archives_base_name
+}
+
+repositories {
+	mavenCentral()
+}
+
+dependencies {
+	minecraft "com.mojang:minecraft:${project.minecraft_version}"
+	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
+	compileOnly "io.github.llamalad7:mixinextras-fabric:0.5.5"
+	testImplementation "org.junit.jupiter:junit-jupiter:5.11.4"
+	testRuntimeOnly "org.junit.platform:junit-platform-launcher:1.11.4"
+}
+
+processResources {
+	inputs.property "version", project.version
+	filesMatching("fabric.mod.json") {
+		expand "version": project.version
+	}
+	from("native/out") {
+		include "eoslan_native.dll"
+		into "natives/windows-x64"
+	}
+	from("third_party/eos-sdk/bin") {
+		include "EOSSDK-Win64-Shipping.dll", "xaudio2_9redist.dll"
+		into "natives/windows-x64"
+	}
+	from("third_party/msvc") {
+		include "vcruntime140.dll", "vcruntime140_1.dll"
+		into "natives/windows-x64"
+	}
+	def localCredentials = file("eoslan.local.properties")
+	if (localCredentials.exists()) {
+		from(localCredentials) {
+			rename { "eoslan-credentials.properties" }
+		}
+	}
+}
+
+test {
+	useJUnitPlatform()
+}
+
+tasks.withType(JavaCompile).configureEach {
+	it.options.release = 25
+	it.options.encoding = "UTF-8"
+}
+
+java {
+	sourceCompatibility = JavaVersion.VERSION_25
+	targetCompatibility = JavaVersion.VERSION_25
+}
+
+jar {
+	from("LICENSE") {
+		rename { "${it}_${project.base.archivesName.get()}" }
+	}
+	from("third_party/eos-sdk/ThirdPartySoftwareNotice.txt") {
+		into "META-INF"
+	}
+	from("THIRD_PARTY_NOTICES.md")
+}

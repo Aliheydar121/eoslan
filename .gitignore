@@ -1,0 +1,11 @@
+.gradle/
+build/
+run/
+run2/
+*.log
+hs_err_pid*.log
+replay_pid*.log
+eoslan.local.properties
+native/out/*.obj
+native/out/*.lib
+native/out/*.exp

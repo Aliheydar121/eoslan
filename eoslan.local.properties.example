@@ -1,0 +1,8 @@
+# Copy to eoslan.local.properties before building a release jar to embed EOS credentials.
+# Values come from the Epic Games Developer Portal for your EOS product.
+# Use a Live sandbox/deployment and a client policy that allows Connect (Device ID) and P2P.
+product_id=
+sandbox_id=
+deployment_id=
+client_id=
+client_secret=

@@ -1,0 +1,13 @@
+{
+	"required": true,
+	"package": "org.eoslan.mixin",
+	"compatibilityLevel": "JAVA_25",
+	"client": [
+		"JoinMultiplayerScreenMixin",
+		"MinecraftMixin",
+		"PauseScreenMixin"
+	],
+	"injectors": {
+		"defaultRequire": 1
+	}
+}

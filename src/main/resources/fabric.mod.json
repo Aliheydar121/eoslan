@@ -1,0 +1,29 @@
+{
+	"schemaVersion": 1,
+	"id": "eoslan",
+	"version": "${version}",
+	"name": "EOSLAN",
+	"description": "Host and join singleplayer worlds with friends over Epic Online Services P2P.",
+	"authors": [
+		"EOSLAN"
+	],
+	"license": "MIT",
+	"icon": "assets/eoslan/icon.png",
+	"environment": "client",
+	"entrypoints": {
+		"client": [
+			"org.eoslan.EosLanClient"
+		]
+	},
+	"mixins": [
+		{
+			"config": "eoslan.client.mixins.json",
+			"environment": "client"
+		}
+	],
+	"depends": {
+		"fabricloader": ">=0.20.1",
+		"minecraft": ">=26.1 <26.5",
+		"java": ">=25"
+	}
+}
