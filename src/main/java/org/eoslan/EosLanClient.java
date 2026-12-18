@@ -29,9 +29,6 @@ import java.util.List;
  */
 public final class EosLanClient implements ClientModInitializer {
     private static final Logger LOGGER = LoggerFactory.getLogger("EOSLAN");
-    private static final boolean WINDOWS_X64 = System.getProperty("os.name", "").toLowerCase().contains("windows")
-            && (System.getProperty("os.arch", "").toLowerCase().contains("amd64")
-            || System.getProperty("os.arch", "").toLowerCase().contains("x86_64"));
 
     private static final int LOGIN_IDLE = 0;
     private static final int LOGIN_STARTING = 1;
@@ -131,7 +128,7 @@ public final class EosLanClient implements ClientModInitializer {
     }
 
     public static boolean isSupportedPlatform() {
-        return WINDOWS_X64;
+        return NativeLoader.isSupportedPlatform();
     }
 
     public static String startupError() {
@@ -175,8 +172,8 @@ public final class EosLanClient implements ClientModInitializer {
         if (startupError != null) {
             return false;
         }
-        if (!WINDOWS_X64) {
-            startupError = "EOSLAN currently supports Windows x64 only.";
+        if (!NativeLoader.isSupportedPlatform()) {
+            startupError = NativeLoader.platformError();
             return false;
         }
         if (!eosStarted) {

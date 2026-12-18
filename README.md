@@ -10,7 +10,12 @@ sees an ordinary connection to the host's normal integrated server.
 
 ## Requirements
 
-- Windows 10/11 **x64** (the bundled native bridge and EOS SDK are Windows x64 binaries).
+- **Windows 10/11 x64**, **Linux x64/arm64**, or **macOS 11+ x64/arm64** (Intel and Apple Silicon,
+  including an x64 JVM running under Rosetta on Apple Silicon).
+  - Linux x64 builds are compiled against a glibc 2.28 baseline; Linux arm64 is supported because
+    the EOS SDK 1.20.1.3 ships `libEOSSDK-LinuxArm64-Shipping.so`.
+  - The macOS EOS SDK library is a universal x86_64 + arm64 dylib; the bridge is built and ad-hoc
+    signed for each architecture.
 - Minecraft Java Edition **26.1 – 26.4.x** (tested on 26.4.1 and 26.1.2; compiled on 26.4, 26.3 and
   26.2 as well). Minecraft 26.x requires Java 25, which is what the mod targets.
 - [Fabric Loader](https://fabricmc.net/use/installer/) **0.20.1 or newer**.
@@ -21,8 +26,10 @@ sees an ordinary connection to the host's normal integrated server.
 
 ## Installation
 
-Put the EOSLAN jar into your Minecraft instance's `mods` folder. Hosts and guests install the same
-mod; nothing else is needed.
+Put the EOSLAN jar into your Minecraft instance's `mods` folder. The same jar contains the native
+libraries for all supported platforms; at startup EOSLAN detects the OS/CPU, extracts only that
+platform's files into `config/eoslan/natives/eos-1.20.1.3-<modversion>-<platform>/`, and loads them.
+Hosts and guests install the same mod; nothing else is needed.
 
 A release jar must contain EOS application credentials (see [EOS setup](docs/EOS_SETUP.md)). For
 local development you can instead create `config/eoslan/credentials.properties` in the game
@@ -63,7 +70,9 @@ pasted. A code is only valid while that hosting session is active.
 - **Authentication:** EOS Connect with Device ID authentication. Players do not need Epic accounts
   or any login screen. The EOS SDK stores the device identity in `config/eoslan/eos-cache`.
 - **Connectivity:** EOS P2P with automatic NAT traversal and relay fallback (`AllowRelays`), using
-  EOS SDK **1.20.1.3** (including the updated dcSCTP transport).
+  EOS SDK **1.20.1.3** (including the updated dcSCTP transport). Bundled SDK libraries: Windows x64
+  (`EOSSDK-Win64-Shipping.dll`), Linux x64 (`libEOSSDK-Linux-Shipping.so`), Linux arm64
+  (`libEOSSDK-LinuxArm64-Shipping.so`), and macOS universal (`libEOSSDK-Mac-Shipping.dylib`).
 - **Minecraft integration:** the host publishes the integrated singleplayer server on a local TCP
   port. A native bridge tunnels that TCP connection over EOS P2P. On the guest, a localhost TCP
   listener is created and Minecraft connects to it normally, so vanilla login, encryption, skins,
@@ -79,7 +88,9 @@ pasted. A code is only valid while that hosting session is active.
   up dead peers. Queue limits provide backpressure without unbounded memory use.
 - **Performance:** everything network-related runs on one native pump thread plus two small socket
   threads per active connection. Idle CPU usage is low because EOS is only initialised when an
-  EOSLAN screen is first opened.
+  EOSLAN screen is first opened. The native bridge uses a small platform layer (Winsock/BCrypt on
+  Windows, POSIX sockets/dlopen on Linux/macOS); `SIGPIPE` is ignored on POSIX so a closed peer
+  cannot crash the JVM.
 
 ## Project layout
 
@@ -88,29 +99,52 @@ pasted. A code is only valid while that hosting session is active.
   publishing compatibility code.
 - `src/main/java/org/eoslan/mixin/` – minimal client mixins for the pause menu, Multiplayer screen
   and client tick/shutdown.
-- `native/src/` – Windows native bridge (EOS Connect/P2P, tunnel, TCP sockets, SHA-256/HMAC).
-- `third_party/` – bundled EOS SDK 1.20.1.3 headers/binaries and Visual C++ runtime DLLs.
-- `docs/` – EOS setup and development/testing notes.
+- `native/src/eoslan_native.cpp` – shared native bridge (EOS Connect/P2P, tunnel, framing,
+  SHA-256/HMAC).
+- `native/src/platform.h`, `platform_win.cpp`, `platform_posix.cpp` – small OS abstraction
+  (sockets, dynamic library loading, secure random, paths/logging, strings).
+- `scripts/build-native.bat`, `scripts/build-native.sh` – Windows and Linux/macOS native builds.
+- `third_party/` – bundled EOS SDK 1.20.1.3 headers/binaries for all supported platforms and Visual
+  C++ runtime DLLs (Windows only).
+- `.github/workflows/build.yml` – CI that builds native libraries on Linux/macOS runners and
+  assembles the single multi-platform jar.
+- `docs/` – EOS setup, development/testing notes and the macOS manual test checklist.
 
 ## Building
 
-Requires JDK 25 and (for rebuilding the native DLL) Visual Studio 2022/2026 with the C++ x64
-toolset.
+Requires JDK 25. For the native bridge, also requires Visual Studio 2022/2026 with the C++ x64
+toolset on Windows, or a C++20 compiler (`clang++`/`g++`) with the platform SDK and JDK headers on
+Linux/macOS.
 
 ```bat
 set JAVA_HOME=C:\Program Files\Eclipse Adoptium\jdk-25.0.1.8-hotspot
 gradlew.bat build
 ```
 
+On Linux/macOS:
+
+```sh
+export JAVA_HOME=/path/to/jdk-25
+bash scripts/build-native.sh
+bash gradlew build
+```
+
 The mod jar is written to `build/libs/`. To embed EOS credentials in the jar, copy
 `eoslan.local.properties.example` to `eoslan.local.properties`, fill it in, and run the build.
 The checked-in `native/out/eoslan_native.dll` matches `native/src/`; rebuild it with
-`scripts\build-native.bat` after editing the native code.
+`scripts\build-native.bat` after editing the native code. Local builds include whichever native
+outputs exist under `native/out/<platform>/`; the GitHub Actions workflow builds all platforms and
+assembles the single jar containing all of them. An optional repository secret
+`EOSLAN_CREDENTIALS` can contain the contents of `eoslan.local.properties` for release-style CI
+builds; no credentials are committed to the repository.
 
 ## Testing status
 
 - Join-code encoding/decoding, CRC validation and typo rejection have JUnit tests
   (`gradlew test`).
+- The POSIX bridge was compile-checked for Linux x86_64/aarch64 and macOS x86_64/arm64; the Windows
+  DLL was rebuilt from the refactored sources. Native runtime testing on Linux/macOS is still
+  pending (manual macOS checklist: [docs/MACOS_TESTING.md](docs/MACOS_TESTING.md)).
 - Native SHA-256/HMAC were checked against standard test vectors.
 - The native bridge was loaded and initialised against the real EOS SDK and live Epic backend; an
   invalid-credentials login fails cleanly and retries with backoff, and a Live-sandbox Device ID
@@ -128,8 +162,11 @@ The checked-in `native/out/eoslan_native.dll` matches `native/src/`; rebuild it 
 
 ## Limitations
 
-- Windows x64 only for now (the architecture is portable; the EOS binaries and native build need
-  equivalent files for other platforms).
+- Supported platforms: Windows x64, Linux x64/arm64, macOS x64/arm64. Windows arm64 is not built or
+  supported yet (the EOS SDK includes Windows arm64 libraries, but EOSLAN does not package them).
+- Linux builds require glibc 2.28 or newer (the CI baseline) and x86_64/aarch64.
+- macOS builds are ad-hoc signed rather than Developer ID signed/notarized. The EOS SDK dylib keeps
+  Epic's signature; extracted bridge files are ad-hoc signed.
 - Host and guest must use compatible Minecraft versions; the join code version is checked, and
   Minecraft itself enforces the game protocol version.
 - Requires an EOS application in a Live sandbox. Dev/Stage sandboxes reject Device ID login.

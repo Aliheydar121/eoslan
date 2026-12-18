@@ -6,15 +6,32 @@
 Minecraft client (Java 25, Fabric Loader)
   ├─ mixins: PauseScreen / JoinMultiplayerScreen buttons, Minecraft tick + shutdown
   ├─ EosLanClient: UI state machine, join codes, config, integrated-server publication
-  ├─ NativeLoader: extracts bundled DLLs to config/eoslan/natives/<sdk>-<modversion>/
+  ├─ NativeLoader: detects OS/arch (incl. Rosetta x64), extracts only that platform's files to
+  │    config/eoslan/natives/eos-1.20.1.3-<modversion>-<platform>/
   └─ NativeBridge (JNI)
-        └─ eoslan_native.dll (C++20, MSVC)
-              ├─ EOS SDK 1.20.1.3 (loaded explicitly from the same directory)
+        └─ eoslan_native.<dll|so|dylib> (C++20)
+              ├─ EOS SDK 1.20.1.3 (loaded explicitly by absolute path)
               │     Connect (Device ID login) + P2P (reliable ordered, relays allowed)
               ├─ auth handshake (token-derived socket name + HMAC-SHA256 challenge/response)
               ├─ tunnel: TCP <-> EOS P2P, 1 frame per 1170-byte packet, half-close aware
               └─ one pump thread (all EOS calls), reader/writer threads per tunnel
+
+native/src/:
+  ├─ eoslan_native.cpp   shared bridge/protocol/JNI code
+  ├─ platform.h          small platform API
+  ├─ platform_win.cpp    Winsock, BCrypt, LoadLibrary, UTF-16 paths/logging
+  └─ platform_posix.cpp  POSIX sockets, dlopen, /dev/urandom, SIGPIPE ignored
 ```
+
+Bundled native library names:
+
+| Platform | Bridge | EOS SDK |
+| --- | --- | --- |
+| Windows x64 | `eoslan_native.dll` | `EOSSDK-Win64-Shipping.dll` (+ `xaudio2_9redist.dll`, VC runtime) |
+| Linux x64 | `libeoslan_native.so` | `libEOSSDK-Linux-Shipping.so` |
+| Linux arm64 | `libeoslan_native.so` | `libEOSSDK-LinuxArm64-Shipping.so` |
+| macOS x64 | `libeoslan_native.dylib` | `libEOSSDK-Mac-Shipping.dylib` (universal) |
+| macOS arm64 | `libeoslan_native.dylib` | `libEOSSDK-Mac-Shipping.dylib` (universal) |
 
 The native bridge never calls EOS from JVM threads. Java enqueues commands (`StartHost`, `StopHost`,
 `Connect`, `CancelConnect`) and polls a status string plus an event queue. All callbacks
@@ -61,15 +78,35 @@ Supported source targets: compile with `-Pminecraft_version=26.4.1` (default), `
 
 Rebuild the native bridge after changing `native/src/`:
 
+Windows:
+
 ```bat
 set JAVA_HOME=C:\Program Files\Eclipse Adoptium\jdk-25.0.1.8-hotspot
 scripts\build-native.bat
 ```
 
 The script uses Visual Studio's x64 environment (edit the `vcvars64.bat` path if your Visual Studio
-version/location differs) and writes `native/out/eoslan_native.dll`. The bridge links the C runtime
-statically (`/MT`) and resolves EOS exports via `LoadLibraryExW` + `GetProcAddress`, so no EOS import
-library is needed.
+version/location differs), compiles `eoslan_native.cpp` and `platform_win.cpp`, and writes
+`native/out/eoslan_native.dll`. The bridge links the C runtime statically (`/MT`) and resolves EOS
+exports via `LoadLibraryExW` + `GetProcAddress`, so no EOS import library is needed.
+
+Linux / macOS:
+
+```sh
+export JAVA_HOME=/path/to/jdk-25
+bash scripts/build-native.sh
+```
+
+This writes `native/out/linux-x64/libeoslan_native.so`,
+`native/out/linux-arm64/libeoslan_native.so`, `native/out/macos-x64/libeoslan_native.dylib`, or
+`native/out/macos-arm64/libeoslan_native.dylib` for the host platform. Linux links libstdc++/libgcc
+statically and uses `dlopen`/`dlsym`; macOS builds with `-undefined dynamic_lookup` and is ad-hoc
+signed with `codesign --force --sign -`.
+
+GitHub Actions (`.github/workflows/build.yml`) builds the Linux x64/arm64 bridges in a Rocky Linux
+8 container (glibc 2.28 baseline), builds macOS x64/arm64 bridges on native runners, and assembles
+the single jar with all platform files plus the checked-in Windows DLL. Linux arm64 is supported
+because EOS SDK 1.20.1.3 includes `libEOSSDK-LinuxArm64-Shipping.so`; no fake fallback is used.
 
 ## Testing
 
@@ -84,12 +121,16 @@ test vector.
 
 ### EOS SDK initialisation check
 
-The native bridge was loaded with the real `EOSSDK-Win64-Shipping.dll` (1.20.1.3) and started with
-placeholder credentials. EOS initialised, contacted the live Epic backend, returned
+The Windows native bridge was loaded with the real `EOSSDK-Win64-Shipping.dll` (1.20.1.3) and
+started with placeholder credentials. EOS initialised, contacted the live Epic backend, returned
 `EOS_InvalidCredentials` from the token grant, entered the retry path with countdown, and shut down
 cleanly. The same path was then run with a valid Live-sandbox Device ID login and reached the
 `Online` state with a Product User ID. This verifies DLL dependency loading, JNI, EOS initialisation,
 the login state machine and the Connect Device ID flow.
+
+The refactored POSIX sources were compile-checked for Linux x86_64/aarch64 and macOS x86_64/arm64,
+and the Windows DLL was rebuilt from the shared sources. Runtime verification on Linux and macOS is
+still pending; see [MACOS_TESTING.md](MACOS_TESTING.md).
 
 ### Loopback developer transport
 
@@ -118,8 +159,8 @@ In this mode the EOS SDK is still loaded but no login is attempted; a single loo
 carries the exact same framed packets that EOS P2P would carry. The host's EOS Product User ID is
 the fake host PUID, so the generated join code is only valid for the test link.
 
-With this transport, a standalone Java harness tested handshake, HMAC authentication, a 200 KB
-bidirectional echo and clean close. Two Minecraft 26.4.1 dev clients were also connected end to
+With this transport (also available on Linux/macOS), a standalone Java harness tested handshake,
+HMAC authentication, a 200 KB bidirectional echo and clean close. Two Minecraft 26.4.1 dev clients were also connected end to
 end (temporary developer-only bypass of Minecraft's online-mode auth for the fake dev account):
 the host published its integrated server on port 59642, the guest redeemed the generated code,
 joined the world as `Player85`, and was disconnected cleanly when hosting stopped. The host

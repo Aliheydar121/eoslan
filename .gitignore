@@ -9,3 +9,6 @@ eoslan.local.properties
 native/out/*.obj
 native/out/*.lib
 native/out/*.exp
+native/out/linux-*/
+native/out/macos-*/
+third_party/eos-sdk-downloads/

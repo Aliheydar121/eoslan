@@ -73,6 +73,9 @@ the game is running.
 | `Could not reach host` | The code is mistyped/expired, hosting was stopped, or UDP traffic is completely blocked on both sides. Verify the host still shows “Hosting this world”. |
 | Joining fails in Minecraft with an authentication error | The guest must use a normal online-mode Minecraft account. EOSLAN does not disable the integrated server's authentication. |
 | EOSLAN button is missing from the pause menu | The pause-menu button only appears in singleplayer worlds (EOSLAN hosts the integrated singleplayer server). |
-| Windows SmartScreen / anti-virus warning | The jar contains unsigned native DLLs (`EOSSDK-Win64-Shipping.dll`, `eoslan_native.dll`, VC runtime). Build from source or verify the release checksum. |
+| `EOSLAN supports ... only` / unsupported OS message | The OS/CPU has no bundled native build. Supported: Windows x64, Linux x64/arm64, macOS x64/arm64. Windows arm64 is not supported yet. |
+| Linux `GLIBC_2.28 not found` / loader error | The Linux native bridge needs glibc 2.28 or newer (CI baseline; EOS SDK itself needs 2.17). Use a newer distribution or build from source against an older toolchain. |
+| Windows SmartScreen / anti-virus warning | The jar contains unsigned Windows native DLLs (`EOSSDK-Win64-Shipping.dll`, `eoslan_native.dll`, VC runtime). Build from source or verify the release checksum. |
+| macOS Gatekeeper warning | The bridge dylib is ad-hoc signed, the EOS SDK dylib keeps Epic's signature. If macOS quarantines an extracted file, check `codesign --verify --verbose <path>` and report the exact message. |
 
 EOS SDK documentation and API reference: <https://dev.epicgames.com/docs/api-ref>.

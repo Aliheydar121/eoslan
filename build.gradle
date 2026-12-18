@@ -39,6 +39,23 @@ processResources {
 		include "vcruntime140.dll", "vcruntime140_1.dll"
 		into "natives/windows-x64"
 	}
+	def otherPlatformNatives = [
+		["native/out/linux-x64", "natives/linux-x64", ["libeoslan_native.so"]],
+		["native/out/linux-arm64", "natives/linux-arm64", ["libeoslan_native.so"]],
+		["native/out/macos-x64", "natives/macos-x64", ["libeoslan_native.dylib"]],
+		["native/out/macos-arm64", "natives/macos-arm64", ["libeoslan_native.dylib"]],
+		["third_party/eos-sdk/bin/linux-x64", "natives/linux-x64", ["libEOSSDK-Linux-Shipping.so"]],
+		["third_party/eos-sdk/bin/linux-arm64", "natives/linux-arm64", ["libEOSSDK-LinuxArm64-Shipping.so"]],
+		["third_party/eos-sdk/bin/macos", "natives/macos", ["libEOSSDK-Mac-Shipping.dylib"]]
+	]
+	otherPlatformNatives.each { entry ->
+		if (file(entry[0]).exists()) {
+			from(entry[0]) {
+				include entry[2]
+				into entry[1]
+			}
+		}
+	}
 	def localCredentials = file("eoslan.local.properties")
 	if (localCredentials.exists()) {
 		from(localCredentials) {

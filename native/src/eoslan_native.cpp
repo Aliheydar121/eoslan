@@ -3,21 +3,13 @@
 // Design notes:
 //  * Every EOS SDK call runs on one pump thread. The JVM thread only enqueues commands and reads
 //    status/events under a small mutex.
-//  * The EOS SDK DLL is loaded explicitly at runtime with LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR so its
-//    bundled vcruntime dependencies beside it are found without touching the process DLL path.
+//  * The EOS SDK library is loaded explicitly at runtime by absolute path (platform-specific).
 //  * Wire protocol: EOS P2P socket name and HMAC key are derived from the 64-bit session token.
 //    Control channel 0 carries HELLO/CHALLENGE/AUTH/OK/DENY and keepalives. Channel 1 carries a
 //    reliable-ordered stream of DATA/CLOSE (and the initial START frame).
 //  * TCP half-close is preserved so Minecraft's final disconnect packet is delivered cleanly.
 
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <winsock2.h>
-#include <ws2tcpip.h>
-#include <windows.h>
-#include <bcrypt.h>
-#include <mmsystem.h>
-#include <jni.h>
+#include "platform.h"
 
 #include "eos_sdk.h"
 #include "eos_init.h"
@@ -36,7 +28,6 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
-#include <share.h>
 #include <deque>
 #include <map>
 #include <memory>
@@ -45,9 +36,7 @@
 #include <thread>
 #include <vector>
 
-#pragma comment(lib, "ws2_32.lib")
-#pragma comment(lib, "bcrypt.lib")
-#pragma comment(lib, "winmm.lib")
+using namespace eoslan;
 
 namespace {
 
@@ -90,12 +79,12 @@ namespace {
 EOS_FUNCTIONS(DECLARE_EOS_PFN)
 #undef DECLARE_EOS_PFN
 
-HMODULE g_eosModule = nullptr;
+void* g_eosModule = nullptr;
 
 bool ResolveEosFunctions() {
     std::string missing;
 #define RESOLVE_EOS_PFN(name) \
-    p##name = reinterpret_cast<decltype(&name)>(GetProcAddress(g_eosModule, #name)); \
+    p##name = reinterpret_cast<decltype(&name)>(GetLibrarySymbol(g_eosModule, #name)); \
     if (!p##name && missing.empty()) missing = #name;
     EOS_FUNCTIONS(RESOLVE_EOS_PFN)
 #undef RESOLVE_EOS_PFN
@@ -108,39 +97,6 @@ bool ResolveEosFunctions() {
 // ---------------------------------------------------------------------------------------------
 // Small helpers
 // ---------------------------------------------------------------------------------------------
-
-std::wstring JStringToWString(JNIEnv* env, jstring value) {
-    if (!value) return {};
-    const jsize len = env->GetStringLength(value);
-    const jchar* chars = env->GetStringChars(value, nullptr);
-    if (!chars) return {};
-    std::wstring out(reinterpret_cast<const wchar_t*>(chars), static_cast<size_t>(len));
-    env->ReleaseStringChars(value, chars);
-    return out;
-}
-
-std::string JStringToUtf8(JNIEnv* env, jstring value) {
-    std::wstring wide = JStringToWString(env, value);
-    if (wide.empty()) return {};
-    int needed = WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), nullptr, 0, nullptr, nullptr);
-    if (needed <= 0) return {};
-    std::string out(static_cast<size_t>(needed), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()), out.data(), needed, nullptr, nullptr);
-    return out;
-}
-
-jstring Utf8ToJString(JNIEnv* env, const std::string& value) {
-    if (value.empty()) {
-        return env->NewStringUTF("");
-    }
-    int needed = MultiByteToWideChar(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), nullptr, 0);
-    if (needed <= 0) {
-        return env->NewStringUTF("");
-    }
-    std::wstring wide(static_cast<size_t>(needed), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, value.data(), static_cast<int>(value.size()), wide.data(), needed);
-    return env->NewString(reinterpret_cast<const jchar*>(wide.data()), static_cast<jsize>(wide.size()));
-}
 
 std::string ToLowerAscii(std::string s) {
     for (char& c : s) {
@@ -165,21 +121,9 @@ std::string TruncateUtf8(const std::string& s, size_t maxBytes) {
     return s.substr(0, cut);
 }
 
-std::string GetEnvUtf8(const char* name) {
-    char buf[512];
-    DWORD n = GetEnvironmentVariableA(name, buf, sizeof(buf));
-    if (n == 0 || n >= sizeof(buf)) return {};
-    return std::string(buf, n);
-}
-
 double NowSec() {
     using namespace std::chrono;
     return duration<double>(steady_clock::now().time_since_epoch()).count();
-}
-
-bool RandomBytes(void* out, size_t len) {
-    return BCryptGenRandom(nullptr, static_cast<PUCHAR>(out), static_cast<ULONG>(len),
-                           BCRYPT_USE_SYSTEM_PREFERRED_RNG) == 0;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -201,7 +145,7 @@ void LogMsg(const char* fmt, ...) {
     auto ms = duration_cast<milliseconds>(now.time_since_epoch()) % 1000;
     std::time_t t = system_clock::to_time_t(now);
     std::tm tm{};
-    localtime_s(&tm, &t);
+    if (!LocalTime(t, tm)) tm = {};
     char stamp[32];
     snprintf(stamp, sizeof(stamp), "%02d:%02d:%02d.%03d", tm.tm_hour, tm.tm_min, tm.tm_sec,
              static_cast<int>(ms.count()));
@@ -213,20 +157,14 @@ void LogMsg(const char* fmt, ...) {
     }
 }
 
-void OpenLogFile(const std::wstring& path) {
+void OpenLogFile(const PathString& path) {
     std::lock_guard<std::mutex> lock(g_logMx);
     if (g_logFile) {
         fclose(g_logFile);
         g_logFile = nullptr;
     }
     if (path.empty()) return;
-    WIN32_FILE_ATTRIBUTE_DATA info{};
-    if (GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &info) &&
-        info.nFileSizeHigh == 0 && info.nFileSizeLow > 5u * 1024u * 1024u) {
-        g_logFile = _wfsopen(path.c_str(), L"wb", _SH_DENYWR);
-    } else {
-        g_logFile = _wfsopen(path.c_str(), L"ab", _SH_DENYWR);
-    }
+    g_logFile = OpenLogFileStream(path);
 }
 
 void CloseLogFile() {
@@ -313,7 +251,7 @@ std::string g_clientId;
 std::string g_clientSecret;
 std::string g_displayName = "Player";
 std::string g_cacheDir;
-std::wstring g_logPath;
+PathString g_logPath;
 
 // ---------------------------------------------------------------------------------------------
 // Pump-thread-owned state
@@ -322,7 +260,6 @@ std::wstring g_logPath;
 std::atomic<bool> g_running{false};
 std::atomic<bool> g_stopRequested{false};
 std::thread g_pumpThread;
-bool g_wsaStarted = false;
 
 // Developer test transport (enabled only by EOSLAN_TEST_TRANSPORT env var). It replaces the EOS
 // P2P packet transport with one loopback TCP link so the tunnel protocol and Minecraft integration
@@ -334,8 +271,8 @@ std::string g_testSelfPuid = "11111111111111111111111111111111";
 std::string g_testPeerPuid = "22222222222222222222222222222222";
 int g_testListenPort = 0;
 int g_testConnectPort = 0;
-SOCKET g_testListenSock = INVALID_SOCKET;
-SOCKET g_testSock = INVALID_SOCKET;
+SocketHandle g_testListenSock = kInvalidSocket;
+SocketHandle g_testSock = kInvalidSocket;
 std::vector<uint8_t> g_testRecvBuf;
 const EOS_ProductUserId kTestPeerHandle = reinterpret_cast<EOS_ProductUserId>(static_cast<uintptr_t>(0x1));
 
@@ -384,7 +321,7 @@ double g_clientStartTime = 0;
 double g_clientLastHello = 0;
 double g_clientLastAuth = 0;
 double g_clientReadyAt = 0;
-SOCKET g_clientListenSock = INVALID_SOCKET;
+SocketHandle g_clientListenSock = kInvalidSocket;
 int g_clientListenPort = 0;
 
 struct DelayedClose {
@@ -437,7 +374,7 @@ struct Tunnel {
     bool hostSide = false;
     bool awaitingStart = false;
     bool notifiedJoined = false;
-    SOCKET sock = INVALID_SOCKET;
+    SocketHandle sock = kInvalidSocket;
     std::thread reader;
     std::thread writer;
     bool threadsStarted = false;
@@ -495,7 +432,10 @@ std::string PuidToString(EOS_ProductUserId id) {
 EOS_P2P_SocketId MakeSocketId(const std::string& name) {
     EOS_P2P_SocketId socket{};
     socket.ApiVersion = EOS_P2P_SOCKETID_API_LATEST;
-    strncpy_s(socket.SocketName, sizeof(socket.SocketName), name.c_str(), _TRUNCATE);
+    const size_t maxLen = sizeof(socket.SocketName) - 1;
+    const size_t len = std::min(name.size(), maxLen);
+    std::memcpy(socket.SocketName, name.data(), len);
+    socket.SocketName[len] = '\0';
     return socket;
 }
 
@@ -550,7 +490,7 @@ EOS_P2P_SendPacketOptions MakeSendOptions(EOS_ProductUserId remoteId, const EOS_
 }
 
 EOS_EResult TestSendFrame(uint8_t channel, const void* data, uint32_t len) {
-    if (g_testSock == INVALID_SOCKET) return EOS_EResult::EOS_NoConnection;
+    if (g_testSock == kInvalidSocket) return EOS_EResult::EOS_NoConnection;
     uint8_t header[5];
     header[0] = static_cast<uint8_t>(len >> 24);
     header[1] = static_cast<uint8_t>(len >> 16);
@@ -560,7 +500,7 @@ EOS_EResult TestSendFrame(uint8_t channel, const void* data, uint32_t len) {
     auto sendAll = [&](const uint8_t* ptr, size_t count) {
         size_t off = 0;
         while (off < count) {
-            int n = send(g_testSock, reinterpret_cast<const char*>(ptr + off), static_cast<int>(count - off), 0);
+            int n = SocketSend(g_testSock, ptr + off, static_cast<int>(count - off));
             if (n <= 0) return false;
             off += static_cast<size_t>(n);
         }
@@ -635,88 +575,10 @@ void ProcessDelayedCloses() {
 // Local sockets
 // ---------------------------------------------------------------------------------------------
 
-void ConfigureSocket(SOCKET s) {
-    BOOL nodelay = TRUE;
-    setsockopt(s, IPPROTO_TCP, TCP_NODELAY, reinterpret_cast<const char*>(&nodelay), sizeof(nodelay));
-}
-
-SOCKET ConnectLoopback(int port, int timeoutMs) {
-    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s == INVALID_SOCKET) return INVALID_SOCKET;
-
-    u_long nonBlocking = 1;
-    ioctlsocket(s, FIONBIO, &nonBlocking);
-
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_port = htons(static_cast<u_short>(port));
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-
-    int rc = connect(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr));
-    if (rc == SOCKET_ERROR) {
-        int err = WSAGetLastError();
-        if (err != WSAEWOULDBLOCK) {
-            closesocket(s);
-            return INVALID_SOCKET;
-        }
-    }
-
-    fd_set writeSet;
-    FD_ZERO(&writeSet);
-    FD_SET(s, &writeSet);
-    timeval tv{};
-    tv.tv_sec = timeoutMs / 1000;
-    tv.tv_usec = (timeoutMs % 1000) * 1000;
-    int ready = select(0, nullptr, &writeSet, nullptr, &tv);
-    if (ready <= 0 || !FD_ISSET(s, &writeSet)) {
-        closesocket(s);
-        return INVALID_SOCKET;
-    }
-    int soError = 0;
-    int soLen = sizeof(soError);
-    getsockopt(s, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&soError), &soLen);
-    if (soError != 0) {
-        closesocket(s);
-        return INVALID_SOCKET;
-    }
-
-    nonBlocking = 0;
-    ioctlsocket(s, FIONBIO, &nonBlocking);
-    ConfigureSocket(s);
-    return s;
-}
-
-SOCKET CreateClientListener(int* outPort) {
-    SOCKET s = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-    if (s == INVALID_SOCKET) return INVALID_SOCKET;
-    sockaddr_in addr{};
-    addr.sin_family = AF_INET;
-    addr.sin_port = 0;
-    addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    if (bind(s, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) == SOCKET_ERROR) {
-        closesocket(s);
-        return INVALID_SOCKET;
-    }
-    if (listen(s, 2) == SOCKET_ERROR) {
-        closesocket(s);
-        return INVALID_SOCKET;
-    }
-    sockaddr_in bound{};
-    int boundLen = sizeof(bound);
-    if (getsockname(s, reinterpret_cast<sockaddr*>(&bound), &boundLen) == SOCKET_ERROR) {
-        closesocket(s);
-        return INVALID_SOCKET;
-    }
-    *outPort = ntohs(bound.sin_port);
-    u_long nonBlocking = 1;
-    ioctlsocket(s, FIONBIO, &nonBlocking);
-    return s;
-}
-
 void CloseClientListener() {
-    if (g_clientListenSock != INVALID_SOCKET) {
-        closesocket(g_clientListenSock);
-        g_clientListenSock = INVALID_SOCKET;
+    if (g_clientListenSock != kInvalidSocket) {
+        CloseSocket(g_clientListenSock);
+        g_clientListenSock = kInvalidSocket;
     }
     g_clientListenPort = 0;
 }
@@ -733,7 +595,7 @@ void ReaderLoop(std::shared_ptr<Tunnel> t) {
             t->cv.wait(lock, [&] { return t->closing || t->outBytes < kOutQueueMax; });
             if (t->closing) return;
         }
-        int n = recv(t->sock, reinterpret_cast<char*>(buf.data()), static_cast<int>(buf.size()), 0);
+        int n = SocketRecv(t->sock, buf.data(), static_cast<int>(buf.size()));
         if (n > 0) {
             std::lock_guard<std::mutex> lock(t->mx);
             if (t->closing) return;
@@ -769,7 +631,7 @@ void WriterLoop(std::shared_ptr<Tunnel> t) {
                 t->inBytes -= item.size();
             } else if (t->remoteCloseReceived && !t->localSendShutdown) {
                 t->localSendShutdown = true;
-                shutdown(t->sock, SD_SEND);
+                ShutdownSocket(t->sock, ShutdownMode::Write);
                 t->cv.notify_all();
                 continue;
             } else {
@@ -779,8 +641,7 @@ void WriterLoop(std::shared_ptr<Tunnel> t) {
         size_t offset = 0;
         bool ok = true;
         while (offset < item.size()) {
-            int n = send(t->sock, reinterpret_cast<const char*>(item.data() + offset),
-                         static_cast<int>(item.size() - offset), 0);
+            int n = SocketSend(t->sock, item.data() + offset, static_cast<int>(item.size() - offset));
             if (n <= 0) {
                 ok = false;
                 break;
@@ -825,17 +686,17 @@ void CloseTunnel(const std::shared_ptr<Tunnel>& t, bool sendClose, const std::st
     {
         std::lock_guard<std::mutex> lock(t->mx);
         t->closing = true;
-        if (t->sock != INVALID_SOCKET) {
-            shutdown(t->sock, SD_BOTH);
+        if (t->sock != kInvalidSocket) {
+            ShutdownSocket(t->sock, ShutdownMode::Both);
         }
     }
     t->cv.notify_all();
 
     if (t->reader.joinable()) t->reader.join();
     if (t->writer.joinable()) t->writer.join();
-    if (t->sock != INVALID_SOCKET) {
-        closesocket(t->sock);
-        t->sock = INVALID_SOCKET;
+    if (t->sock != kInvalidSocket) {
+        CloseSocket(t->sock);
+        t->sock = kInvalidSocket;
     }
 
     bool wasHost = t->hostSide;
@@ -878,14 +739,14 @@ void ForceCloseHostTunnels(const std::string& reason) {
 }
 
 void CloseTestTransport() {
-    if (g_testListenSock != INVALID_SOCKET) {
-        closesocket(g_testListenSock);
-        g_testListenSock = INVALID_SOCKET;
+    if (g_testListenSock != kInvalidSocket) {
+        CloseSocket(g_testListenSock);
+        g_testListenSock = kInvalidSocket;
     }
-    if (g_testSock != INVALID_SOCKET) {
-        shutdown(g_testSock, SD_BOTH);
-        closesocket(g_testSock);
-        g_testSock = INVALID_SOCKET;
+    if (g_testSock != kInvalidSocket) {
+        ShutdownSocket(g_testSock, ShutdownMode::Both);
+        CloseSocket(g_testSock);
+        g_testSock = kInvalidSocket;
     }
     g_testRecvBuf.clear();
 }
@@ -1029,7 +890,7 @@ void StartDeviceLogin() {
     g_loginInFlight = true;
     EOS_Connect_CreateDeviceIdOptions o{};
     o.ApiVersion = EOS_CONNECT_CREATEDEVICEID_API_LATEST;
-    o.DeviceModel = "PC Windows";
+    o.DeviceModel = DeviceModelName();
     pEOS_Connect_CreateDeviceId(g_connect, &o, nullptr, OnCreateDeviceId);
 }
 
@@ -1368,8 +1229,8 @@ void HandleHostControl(EOS_ProductUserId peerId, const std::string& peer, const 
             return;
         }
 
-        SOCKET local = ConnectLoopback(g_hostPort, 3000);
-        if (local == INVALID_SOCKET) {
+        SocketHandle local = ConnectLoopback(g_hostPort, 3000);
+        if (local == kInvalidSocket) {
             LogMsg("Host could not connect to local Minecraft server on port %d", g_hostPort);
             uint8_t deny[2] = {kCtrlDeny, kDenyServerUnavailable};
             SendControlLogged(true, peerId, deny, 2, "DENY(server)");
@@ -1433,8 +1294,8 @@ void HandleClientControl(EOS_ProductUserId peerId, const std::string& peer, cons
         LogMsg("Client got OK from host");
         CloseClientListener();
         int port = 0;
-        SOCKET listener = CreateClientListener(&port);
-        if (listener == INVALID_SOCKET) {
+        SocketHandle listener = CreateLoopbackListener(0, true, &port);
+        if (listener == kInvalidSocket) {
             FailClientHandshake("Could not open a local network listener");
             return;
         }
@@ -1544,9 +1405,9 @@ bool SocketMatches(const std::string& name) {
 }
 
 void OnTestTransportClosed() {
-    if (g_testSock != INVALID_SOCKET) {
-        closesocket(g_testSock);
-        g_testSock = INVALID_SOCKET;
+    if (g_testSock != kInvalidSocket) {
+        CloseSocket(g_testSock);
+        g_testSock = kInvalidSocket;
     }
     g_testRecvBuf.clear();
     LogMsg("Test transport closed");
@@ -1580,9 +1441,9 @@ void OnTestTransportClosed() {
 
 void ProcessTestPackets() {
     if (g_testHostMode) {
-        if (g_testSock == INVALID_SOCKET && g_testListenSock != INVALID_SOCKET) {
-            SOCKET accepted = accept(g_testListenSock, nullptr, nullptr);
-            if (accepted != INVALID_SOCKET) {
+        if (g_testSock == kInvalidSocket && g_testListenSock != kInvalidSocket) {
+            SocketHandle accepted = AcceptSocket(g_testListenSock);
+            if (accepted != kInvalidSocket) {
                 ConfigureSocket(accepted);
                 g_testSock = accepted;
                 g_testRecvBuf.clear();
@@ -1590,17 +1451,12 @@ void ProcessTestPackets() {
             }
         }
     }
-    if (g_testSock == INVALID_SOCKET) return;
+    if (g_testSock == kInvalidSocket) return;
 
     uint8_t chunk[8192];
     for (;;) {
-        fd_set readSet;
-        FD_ZERO(&readSet);
-        FD_SET(g_testSock, &readSet);
-        timeval tv{};
-        int ready = select(0, &readSet, nullptr, nullptr, &tv);
-        if (ready <= 0 || !FD_ISSET(g_testSock, &readSet)) break;
-        int n = recv(g_testSock, reinterpret_cast<char*>(chunk), sizeof(chunk), 0);
+        if (!IsSocketReadable(g_testSock)) break;
+        int n = SocketRecv(g_testSock, chunk, sizeof(chunk));
         if (n <= 0) {
             OnTestTransportClosed();
             return;
@@ -1708,18 +1564,17 @@ void ProcessReceivedPackets() {
 void ForceClientTunnelClose(const std::string& reason);
 
 void ProcessClientListener() {
-    if (g_clientPhase != ClientPhase::Ready || g_clientListenSock == INVALID_SOCKET) return;
-    SOCKET accepted = accept(g_clientListenSock, nullptr, nullptr);
-    if (accepted == INVALID_SOCKET) {
-        int err = WSAGetLastError();
-        if (err != WSAEWOULDBLOCK) {
+    if (g_clientPhase != ClientPhase::Ready || g_clientListenSock == kInvalidSocket) return;
+    SocketHandle accepted = AcceptSocket(g_clientListenSock);
+    if (accepted == kInvalidSocket) {
+        int err = LastSocketError();
+        if (!IsWouldBlockError(err)) {
             FailClientHandshake("Local listener failed");
         }
         return;
     }
     CloseClientListener();
-    u_long nonBlocking = 0;
-    ioctlsocket(accepted, FIONBIO, &nonBlocking);
+    SetNonBlocking(accepted, false);
     ConfigureSocket(accepted);
 
     auto tunnel = std::make_shared<Tunnel>();
@@ -1825,20 +1680,8 @@ void ProcessCommand(const Command& cmd) {
             UpdateHostPeerStatus();
             if (g_testTransport && g_testHostMode) {
                 CloseTestTransport();
-                SOCKET listener = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
-                sockaddr_in addr{};
-                addr.sin_family = AF_INET;
-                addr.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-                addr.sin_port = htons(static_cast<u_short>(g_testListenPort));
-                if (listener != INVALID_SOCKET &&
-                    (bind(listener, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) != 0 ||
-                     listen(listener, 2) != 0)) {
-                    closesocket(listener);
-                    listener = INVALID_SOCKET;
-                }
-                if (listener != INVALID_SOCKET) {
-                    u_long nonBlocking = 1;
-                    ioctlsocket(listener, FIONBIO, &nonBlocking);
+                SocketHandle listener = CreateLoopbackListener(g_testListenPort, true, nullptr);
+                if (listener != kInvalidSocket) {
                     g_testListenSock = listener;
                     LogMsg("Test transport listening on 127.0.0.1:%d", g_testListenPort);
                 } else {
@@ -1873,7 +1716,7 @@ void ProcessCommand(const Command& cmd) {
                 hostId = kTestPeerHandle;
                 g_clientHostPuid = ToLowerAscii(cmd.puid);
                 g_testSock = ConnectLoopback(g_testConnectPort, 3000);
-                if (g_testSock == INVALID_SOCKET) {
+                if (g_testSock == kInvalidSocket) {
                     FailClientHandshake("Test transport: could not connect to host");
                     return;
                 }
@@ -2059,7 +1902,7 @@ void PumpCleanup() {
 }
 
 void PumpMain() {
-    timeBeginPeriod(1);
+    PlatformBeginTiming();
     PumpInitializeEos();
 
     while (!g_stopRequested.load()) {
@@ -2092,7 +1935,7 @@ void PumpMain() {
 
     PumpCleanup();
     g_running = false;
-    timeEndPeriod(1);
+    PlatformEndTiming();
 }
 
 }  // namespace
@@ -2104,25 +1947,18 @@ void PumpMain() {
 extern "C" {
 
 JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM*, void*) {
-    WSADATA wsa{};
-    if (WSAStartup(MAKEWORD(2, 2), &wsa) == 0) {
-        g_wsaStarted = true;
-    }
+    PlatformInit();
     return JNI_VERSION_1_8;
 }
 
 JNIEXPORT jboolean JNICALL Java_org_eoslan_nativebridge_NativeBridge_nativeLoadEos(JNIEnv* env, jclass, jstring path) {
-    std::wstring widePath = JStringToWString(env, path);
-    if (widePath.empty()) return JNI_FALSE;
+    PathString libPath = JStringToPath(env, path);
+    if (libPath.empty()) return JNI_FALSE;
     if (g_eosModule) return JNI_TRUE;
 
-    HMODULE module = LoadLibraryExW(widePath.c_str(), nullptr,
-                                    LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_DEFAULT_DIRS);
+    void* module = LoadLibraryFile(libPath);
     if (!module) {
-        module = LoadLibraryW(widePath.c_str());
-    }
-    if (!module) {
-        LogMsg("LoadLibrary failed for EOS SDK (error %lu)", GetLastError());
+        LogMsg("Could not load EOS SDK from %s: %s", PathToUtf8(libPath).c_str(), LastLibraryError().c_str());
         return JNI_FALSE;
     }
     g_eosModule = module;
@@ -2143,7 +1979,7 @@ JNIEXPORT jboolean JNICALL Java_org_eoslan_nativebridge_NativeBridge_nativeStart
     if (g_running.load()) return JNI_TRUE;
 
     g_cacheDir = JStringToUtf8(env, cacheDir);
-    g_logPath = JStringToWString(env, logPath);
+    g_logPath = JStringToPath(env, logPath);
     OpenLogFile(g_logPath);
 
     g_productName = JStringToUtf8(env, productName);
@@ -2251,10 +2087,7 @@ JNIEXPORT void JNICALL Java_org_eoslan_nativebridge_NativeBridge_nativeShutdown(
     if (g_pumpThread.joinable()) {
         g_pumpThread.join();
     }
-    if (g_wsaStarted) {
-        WSACleanup();
-        g_wsaStarted = false;
-    }
+    PlatformShutdown();
     CloseLogFile();
 }
 
