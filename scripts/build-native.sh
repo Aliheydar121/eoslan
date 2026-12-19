@@ -42,6 +42,7 @@ if [ "$OS" = "Darwin" ]; then
         -dynamiclib -undefined dynamic_lookup \
         -install_name @rpath/libeoslan_native.dylib \
         $SRCS -o "$OUT/libeoslan_native.dylib"
+    strip -x "$OUT/libeoslan_native.dylib"
     codesign --force --sign - "$OUT/libeoslan_native.dylib"
     EXT=dylib
 else
@@ -49,7 +50,7 @@ else
     # shellcheck disable=SC2086
     "$CXX" $COMMON_FLAGS -pthread \
         -I"$JAVA_HOME/include" -I"$JAVA_HOME/include/linux" \
-        -shared -static-libstdc++ -static-libgcc \
+        -shared -s -static-libstdc++ -static-libgcc \
         -Wl,-soname,libeoslan_native.so -Wl,--no-undefined -Wl,-rpath,'$ORIGIN' \
         $SRCS -ldl -o "$OUT/libeoslan_native.so"
     EXT=so

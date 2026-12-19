@@ -1,3 +1,12 @@
+buildscript {
+	repositories {
+		mavenCentral()
+	}
+	dependencies {
+		classpath "org.tukaani:xz:1.10"
+	}
+}
+
 plugins {
 	id 'net.fabricmc.fabric-loom' version '1.20.2'
 	id 'java'
@@ -14,48 +23,84 @@ repositories {
 	mavenCentral()
 }
 
+configurations {
+	embed
+	implementation.extendsFrom embed
+}
+
 dependencies {
 	minecraft "com.mojang:minecraft:${project.minecraft_version}"
 	implementation "net.fabricmc:fabric-loader:${project.loader_version}"
 	compileOnly "io.github.llamalad7:mixinextras-fabric:0.5.5"
 	testImplementation "org.junit.jupiter:junit-jupiter:5.11.4"
 	testRuntimeOnly "org.junit.platform:junit-platform-launcher:1.11.4"
+	embed "org.tukaani:xz:1.10"
+}
+
+def compressedNativesDir = layout.buildDirectory.dir("generated/natives")
+def bridgeNatives = [
+	["native/out/eoslan_native.dll", "windows-x64/eoslan_native.dll", "x86"],
+	["native/out/linux-x64/libeoslan_native.so", "linux-x64/libeoslan_native.so", "x86"],
+	["native/out/linux-arm64/libeoslan_native.so", "linux-arm64/libeoslan_native.so", "arm64"],
+	["native/out/macos-x64/libeoslan_native.dylib", "macos-x64/libeoslan_native.dylib", "x86"],
+	["native/out/macos-arm64/libeoslan_native.dylib", "macos-arm64/libeoslan_native.dylib", "arm64"]
+]
+
+tasks.register("compressNatives") {
+	inputs.files(bridgeNatives.collect { file(it[0]) }.findAll { it.exists() })
+	outputs.dir(compressedNativesDir)
+	doLast {
+		def outRoot = compressedNativesDir.get().asFile
+		project.delete(outRoot)
+		bridgeNatives.each { entry ->
+			def src = file(entry[0])
+			if (!src.exists()) return
+			def dest = new File(outRoot, "natives/${entry[1]}.xz")
+			dest.parentFile.mkdirs()
+			def filterClass = Class.forName(entry[2] == "arm64" ? "org.tukaani.xz.ARM64Options" : "org.tukaani.xz.X86Options")
+			def filter = filterClass.getConstructor().newInstance()
+			def filterOptions = Class.forName("org.tukaani.xz.FilterOptions")
+			def filters = java.lang.reflect.Array.newInstance(filterOptions, 2)
+			java.lang.reflect.Array.set(filters, 0, filter)
+			java.lang.reflect.Array.set(filters, 1, new org.tukaani.xz.LZMA2Options(6))
+			new org.tukaani.xz.XZOutputStream(new BufferedOutputStream(new FileOutputStream(dest)), filters).withCloseable { out ->
+				src.withInputStream { input ->
+					byte[] buffer = new byte[65536]
+					int read
+					while ((read = input.read(buffer)) > 0) {
+						out.write(buffer, 0, read)
+					}
+				}
+			}
+		}
+	}
 }
 
 processResources {
+	dependsOn tasks.named("compressNatives")
 	inputs.property "version", project.version
 	filesMatching("fabric.mod.json") {
 		expand "version": project.version
 	}
-	from("native/out") {
-		include "eoslan_native.dll"
-		into "natives/windows-x64"
-	}
-	from("third_party/eos-sdk/bin") {
-		include "EOSSDK-Win64-Shipping.dll", "xaudio2_9redist.dll"
-		into "natives/windows-x64"
-	}
-	from("third_party/msvc") {
-		include "vcruntime140.dll", "vcruntime140_1.dll"
-		into "natives/windows-x64"
-	}
-	def otherPlatformNatives = [
-		["native/out/linux-x64", "natives/linux-x64", ["libeoslan_native.so"]],
-		["native/out/linux-arm64", "natives/linux-arm64", ["libeoslan_native.so"]],
-		["native/out/macos-x64", "natives/macos-x64", ["libeoslan_native.dylib"]],
-		["native/out/macos-arm64", "natives/macos-arm64", ["libeoslan_native.dylib"]],
-		["third_party/eos-sdk/bin/linux-x64", "natives/linux-x64", ["libEOSSDK-Linux-Shipping.so"]],
-		["third_party/eos-sdk/bin/linux-arm64", "natives/linux-arm64", ["libEOSSDK-LinuxArm64-Shipping.so"]],
-		["third_party/eos-sdk/bin/macos", "natives/macos", ["libEOSSDK-Mac-Shipping.dylib"]]
+	from(compressedNativesDir)
+
+	def thirdPartyNatives = [
+		["third_party/eos-sdk/bin/windows-x64", "natives/windows-x64", ["EOSSDK-Win64-Shipping.dll.xz", "xaudio2_9redist.dll.xz"], ["native/out/eoslan_native.dll"]],
+		["third_party/msvc", "natives/windows-x64", ["vcruntime140.dll.xz", "vcruntime140_1.dll.xz"], ["native/out/eoslan_native.dll"]],
+		["third_party/eos-sdk/bin/linux-x64", "natives/linux-x64", ["libEOSSDK-Linux-Shipping.so.xz"], ["native/out/linux-x64/libeoslan_native.so"]],
+		["third_party/eos-sdk/bin/linux-arm64", "natives/linux-arm64", ["libEOSSDK-LinuxArm64-Shipping.so.xz"], ["native/out/linux-arm64/libeoslan_native.so"]],
+		["third_party/eos-sdk/bin/macos-x64", "natives/macos-x64", ["libEOSSDK-Mac-Shipping.dylib.xz"], ["native/out/macos-x64/libeoslan_native.dylib"]],
+		["third_party/eos-sdk/bin/macos-arm64", "natives/macos-arm64", ["libEOSSDK-Mac-Shipping.dylib.xz"], ["native/out/macos-arm64/libeoslan_native.dylib"]]
 	]
-	otherPlatformNatives.each { entry ->
-		if (file(entry[0]).exists()) {
+	thirdPartyNatives.each { entry ->
+		if (file(entry[0]).exists() && entry[3].every { file(it).exists() }) {
 			from(entry[0]) {
 				include entry[2]
 				into entry[1]
 			}
 		}
 	}
+
 	def localCredentials = file("eoslan.local.properties")
 	if (localCredentials.exists()) {
 		from(localCredentials) {
@@ -86,4 +131,8 @@ jar {
 		into "META-INF"
 	}
 	from("THIRD_PARTY_NOTICES.md")
+	from({ configurations.embed.collect { zipTree(it) } }) {
+		exclude "META-INF/**"
+		exclude "**/module-info.class"
+	}
 }

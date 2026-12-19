@@ -31,11 +31,13 @@ Short checklist for testing the macOS build by hand. No credentials are stored i
    - `EOS Connect login succeeded: <PUID>`.
 3. Confirm the extracted files exist under
    `~/Library/Application Support/minecraft/config/eoslan/natives/eos-1.20.1.3-<version>-macos-*/`
-   and contain `libEOSSDK-Mac-Shipping.dylib` and `libeoslan_native.dylib`.
-4. Check the bridge signature (paths to the extracted bridge):
+   and contain `libEOSSDK-Mac-Shipping.dylib` and `libeoslan_native.dylib` (decompressed from the
+   jar's `.xz` resources).
+4. Check both signatures (paths to the extracted files):
    ```sh
-   codesign --verify --verbose \
-     "$HOME/Library/Application Support/minecraft/config/eoslan/natives"/eos-1.20.1.3-*-macos-*/libeoslan_native.dylib
+   DIR=$(echo "$HOME/Library/Application Support/minecraft/config/eoslan/natives"/eos-1.20.1.3-*-macos-*)
+   codesign --verify --verbose "$DIR/libeoslan_native.dylib"
+   codesign --verify --verbose "$DIR/libEOSSDK-Mac-Shipping.dylib"
    ```
 5. Press **Start Hosting**, copy the join code, and join from a second machine/player (Windows,
    Linux, or another Mac). Verify:

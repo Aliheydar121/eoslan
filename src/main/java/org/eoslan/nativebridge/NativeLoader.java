@@ -4,7 +4,9 @@ import net.fabricmc.loader.api.FabricLoader;
 import org.eoslan.EosLanConfig;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.tukaani.xz.XZInputStream;
 
+import java.io.BufferedInputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
@@ -87,7 +89,7 @@ public final class NativeLoader {
                         "libeoslan_native.dylib",
                         "libEOSSDK-Mac-Shipping.dylib",
                         List.of(
-                                "macos/libEOSSDK-Mac-Shipping.dylib",
+                                "macos-x64/libEOSSDK-Mac-Shipping.dylib",
                                 "macos-x64/libeoslan_native.dylib"
                         ),
                         rosetta ? "macOS x64 (Rosetta on Apple Silicon)" : "macOS x64",
@@ -100,7 +102,7 @@ public final class NativeLoader {
                         "libeoslan_native.dylib",
                         "libEOSSDK-Mac-Shipping.dylib",
                         List.of(
-                                "macos/libEOSSDK-Mac-Shipping.dylib",
+                                "macos-arm64/libEOSSDK-Mac-Shipping.dylib",
                                 "macos-arm64/libeoslan_native.dylib"
                         ),
                         "macOS arm64",
@@ -207,11 +209,13 @@ public final class NativeLoader {
 
     private static void copyResource(String resourcePath, Path target) throws IOException {
         Path tmp = target.resolveSibling(target.getFileName() + ".tmp");
-        try (InputStream in = NativeLoader.class.getResourceAsStream(resourcePath)) {
-            if (in == null) {
+        try (InputStream raw = NativeLoader.class.getResourceAsStream(resourcePath + ".xz")) {
+            if (raw == null) {
                 throw new IOException("Missing bundled native file: " + resourcePath);
             }
-            Files.copy(in, tmp, StandardCopyOption.REPLACE_EXISTING);
+            try (InputStream in = new XZInputStream(new BufferedInputStream(raw))) {
+                Files.copy(in, tmp, StandardCopyOption.REPLACE_EXISTING);
+            }
         }
         if (Files.isRegularFile(target) && Files.size(target) == Files.size(tmp)) {
             Files.deleteIfExists(tmp);

@@ -77,6 +77,16 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
+      - name: Verify bundled macOS SDK slice
+        run: |
+          python3 - <<'PY'
+          import lzma, pathlib, shutil
+          src = pathlib.Path("third_party/eos-sdk/bin/macos-x64/libEOSSDK-Mac-Shipping.dylib.xz")
+          dst = pathlib.Path("/tmp/libEOSSDK-Mac-Shipping.dylib")
+          with lzma.open(src, "rb") as f, open(dst, "wb") as out:
+              shutil.copyfileobj(f, out)
+          PY
+          codesign --verify --strict --verbose=2 /tmp/libEOSSDK-Mac-Shipping.dylib
       - name: Build native bridge
         run: bash scripts/build-native.sh
       - name: Verify ad-hoc signature
@@ -94,6 +104,16 @@ jobs:
         with:
           distribution: temurin
           java-version: '25'
+      - name: Verify bundled macOS SDK slice
+        run: |
+          python3 - <<'PY'
+          import lzma, pathlib, shutil
+          src = pathlib.Path("third_party/eos-sdk/bin/macos-arm64/libEOSSDK-Mac-Shipping.dylib.xz")
+          dst = pathlib.Path("/tmp/libEOSSDK-Mac-Shipping.dylib")
+          with lzma.open(src, "rb") as f, open(dst, "wb") as out:
+              shutil.copyfileobj(f, out)
+          PY
+          codesign --verify --strict --verbose=2 /tmp/libEOSSDK-Mac-Shipping.dylib
       - name: Build native bridge
         run: bash scripts/build-native.sh
       - name: Verify ad-hoc signature
@@ -136,10 +156,14 @@ jobs:
         run: |
           for f in \
             native/out/eoslan_native.dll \
-            third_party/eos-sdk/bin/EOSSDK-Win64-Shipping.dll \
-            third_party/eos-sdk/bin/linux-x64/libEOSSDK-Linux-Shipping.so \
-            third_party/eos-sdk/bin/linux-arm64/libEOSSDK-LinuxArm64-Shipping.so \
-            third_party/eos-sdk/bin/macos/libEOSSDK-Mac-Shipping.dylib \
+            third_party/eos-sdk/bin/windows-x64/EOSSDK-Win64-Shipping.dll.xz \
+            third_party/eos-sdk/bin/windows-x64/xaudio2_9redist.dll.xz \
+            third_party/msvc/vcruntime140.dll.xz \
+            third_party/msvc/vcruntime140_1.dll.xz \
+            third_party/eos-sdk/bin/linux-x64/libEOSSDK-Linux-Shipping.so.xz \
+            third_party/eos-sdk/bin/linux-arm64/libEOSSDK-LinuxArm64-Shipping.so.xz \
+            third_party/eos-sdk/bin/macos-x64/libEOSSDK-Mac-Shipping.dylib.xz \
+            third_party/eos-sdk/bin/macos-arm64/libEOSSDK-Mac-Shipping.dylib.xz \
             native/out/linux-x64/libeoslan_native.so \
             native/out/linux-arm64/libeoslan_native.so \
             native/out/macos-x64/libeoslan_native.dylib \
@@ -161,19 +185,29 @@ jobs:
           test -n "$JAR"
           echo "Built $JAR" >> "$GITHUB_STEP_SUMMARY"
           for f in \
-            natives/windows-x64/eoslan_native.dll \
-            natives/windows-x64/EOSSDK-Win64-Shipping.dll \
-            natives/windows-x64/xaudio2_9redist.dll \
-            natives/windows-x64/vcruntime140.dll \
-            natives/windows-x64/vcruntime140_1.dll \
-            natives/linux-x64/libeoslan_native.so \
-            natives/linux-x64/libEOSSDK-Linux-Shipping.so \
-            natives/linux-arm64/libeoslan_native.so \
-            natives/linux-arm64/libEOSSDK-LinuxArm64-Shipping.so \
-            natives/macos-x64/libeoslan_native.dylib \
-            natives/macos-arm64/libeoslan_native.dylib \
-            natives/macos/libEOSSDK-Mac-Shipping.dylib; do
+            natives/windows-x64/eoslan_native.dll.xz \
+            natives/windows-x64/EOSSDK-Win64-Shipping.dll.xz \
+            natives/windows-x64/xaudio2_9redist.dll.xz \
+            natives/windows-x64/vcruntime140.dll.xz \
+            natives/windows-x64/vcruntime140_1.dll.xz \
+            natives/linux-x64/libeoslan_native.so.xz \
+            natives/linux-x64/libEOSSDK-Linux-Shipping.so.xz \
+            natives/linux-arm64/libeoslan_native.so.xz \
+            natives/linux-arm64/libEOSSDK-LinuxArm64-Shipping.so.xz \
+            natives/macos-x64/libeoslan_native.dylib.xz \
+            natives/macos-x64/libEOSSDK-Mac-Shipping.dylib.xz \
+            natives/macos-arm64/libeoslan_native.dylib.xz \
+            natives/macos-arm64/libEOSSDK-Mac-Shipping.dylib.xz \
+            org/tukaani/xz/XZInputStream.class; do
             jar tf "$JAR" | grep -qx "$f" || { echo "Missing $f in $JAR"; exit 1; }
+          done
+          if jar tf "$JAR" | grep -E '^natives/.*\.(so|dll|dylib)$'; then
+            echo "Uncompressed native binary found in $JAR"
+            exit 1
+          fi
+          for f in $(jar tf "$JAR" | grep '^natives/.*\.xz$'); do
+            unzip -p "$JAR" "$f" > /tmp/native.xz
+            xz -t /tmp/native.xz || { echo "Invalid xz entry $f"; exit 1; }
           done
       - uses: actions/upload-artifact@v4
         with:

@@ -6,8 +6,8 @@
 Minecraft client (Java 25, Fabric Loader)
   ├─ mixins: PauseScreen / JoinMultiplayerScreen buttons, Minecraft tick + shutdown
   ├─ EosLanClient: UI state machine, join codes, config, integrated-server publication
-  ├─ NativeLoader: detects OS/arch (incl. Rosetta x64), extracts only that platform's files to
-  │    config/eoslan/natives/eos-1.20.1.3-<modversion>-<platform>/
+  ├─ NativeLoader: detects OS/arch (incl. Rosetta x64), extracts and xz-decompresses only that
+  │    platform's files to config/eoslan/natives/eos-1.20.1.3-<modversion>-<platform>/
   └─ NativeBridge (JNI)
         └─ eoslan_native.<dll|so|dylib> (C++20)
               ├─ EOS SDK 1.20.1.3 (loaded explicitly by absolute path)
@@ -30,8 +30,16 @@ Bundled native library names:
 | Windows x64 | `eoslan_native.dll` | `EOSSDK-Win64-Shipping.dll` (+ `xaudio2_9redist.dll`, VC runtime) |
 | Linux x64 | `libeoslan_native.so` | `libEOSSDK-Linux-Shipping.so` |
 | Linux arm64 | `libeoslan_native.so` | `libEOSSDK-LinuxArm64-Shipping.so` |
-| macOS x64 | `libeoslan_native.dylib` | `libEOSSDK-Mac-Shipping.dylib` (universal) |
-| macOS arm64 | `libeoslan_native.dylib` | `libEOSSDK-Mac-Shipping.dylib` (universal) |
+| macOS x64 | `libeoslan_native.dylib` | `libEOSSDK-Mac-Shipping.dylib` (signed x86_64 slice) |
+| macOS arm64 | `libeoslan_native.dylib` | `libEOSSDK-Mac-Shipping.dylib` (signed arm64 slice) |
+
+All native files are packaged in the jar as `.xz` entries and decompressed by the shaded XZ for
+Java 1.10 decoder (0BSD) into the platform-specific extraction directory at runtime. The
+`third_party/eos-sdk/bin/<platform>/` and `third_party/msvc/` files are stored xz-compressed in
+the repository; the Gradle `compressNatives` task xz-compresses the bridge outputs from
+`native/out/` with a BCJ filter matching the architecture (X86 or ARM64) plus LZMA2 preset 6.
+Only the bridge outputs present locally are compressed and only matching platform SDK groups are
+included, so a local Windows build produces a Windows-only jar while CI makes the full jar.
 
 The native bridge never calls EOS from JVM threads. Java enqueues commands (`StartHost`, `StopHost`,
 `Connect`, `CancelConnect`) and polls a status string plus an event queue. All callbacks
@@ -100,8 +108,29 @@ bash scripts/build-native.sh
 This writes `native/out/linux-x64/libeoslan_native.so`,
 `native/out/linux-arm64/libeoslan_native.so`, `native/out/macos-x64/libeoslan_native.dylib`, or
 `native/out/macos-arm64/libeoslan_native.dylib` for the host platform. Linux links libstdc++/libgcc
-statically and uses `dlopen`/`dlsym`; macOS builds with `-undefined dynamic_lookup` and is ad-hoc
-signed with `codesign --force --sign -`.
+statically, strips symbols (`-s`), and uses `dlopen`/`dlsym`; macOS builds with
+`-undefined dynamic_lookup`, strips local symbols (`strip -x`), and is ad-hoc signed with
+`codesign --force --sign -`.
+
+### Native compression
+
+Third-party SDK/runtime binaries are committed as `.xz` files (for example
+`third_party/eos-sdk/bin/linux-x64/libEOSSDK-Linux-Shipping.so.xz`). They were produced with XZ
+Utils 5.8.2 (`xz` is not needed at build time) using the architecture BCJ filter plus LZMA2 preset
+6:
+
+```sh
+# x86_64 files (Windows DLLs, Linux x64, macOS x64)
+xz --x86 --lzma2=preset=6 -T1 -c raw-file > raw-file.xz
+# arm64 files (Linux arm64, macOS arm64)
+xz --arm64 --lzma2=preset=6 -T1 -c raw-file > raw-file.xz
+```
+
+The macOS EOS slices were extracted from the official universal dylib with `lipo -thin x86_64` /
+`lipo -thin arm64` (raw Mach-O slice extraction produces the same bytes) and keep Epic's code
+signature; CI verifies both slices with `codesign --verify --strict`. Bridge outputs are compressed
+by the Gradle `compressNatives` task with the same filter chain through XZ for Java, so no external
+`xz` executable is required for a normal build.
 
 GitHub Actions (`.github/workflows/build.yml`) builds the Linux x64/arm64 bridges in a Rocky Linux
 8 container (glibc 2.28 baseline), builds macOS x64/arm64 bridges on native runners, and assembles

@@ -14,8 +14,8 @@ sees an ordinary connection to the host's normal integrated server.
   including an x64 JVM running under Rosetta on Apple Silicon).
   - Linux x64 builds are compiled against a glibc 2.28 baseline; Linux arm64 is supported because
     the EOS SDK 1.20.1.3 ships `libEOSSDK-LinuxArm64-Shipping.so`.
-  - The macOS EOS SDK library is a universal x86_64 + arm64 dylib; the bridge is built and ad-hoc
-    signed for each architecture.
+  - The macOS EOS SDK is packaged as separate signed x86_64 and arm64 slices extracted from the
+    official universal dylib; the bridge is built and ad-hoc signed for each architecture.
 - Minecraft Java Edition **26.1 – 26.4.x** (tested on 26.4.1 and 26.1.2; compiled on 26.4, 26.3 and
   26.2 as well). Minecraft 26.x requires Java 25, which is what the mod targets.
 - [Fabric Loader](https://fabricmc.net/use/installer/) **0.20.1 or newer**.
@@ -27,9 +27,10 @@ sees an ordinary connection to the host's normal integrated server.
 ## Installation
 
 Put the EOSLAN jar into your Minecraft instance's `mods` folder. The same jar contains the native
-libraries for all supported platforms; at startup EOSLAN detects the OS/CPU, extracts only that
-platform's files into `config/eoslan/natives/eos-1.20.1.3-<modversion>-<platform>/`, and loads them.
-Hosts and guests install the same mod; nothing else is needed.
+libraries for all supported platforms, stored xz-compressed (LZMA2 + x86/ARM64 BCJ filters) to keep
+the download small. When EOS is first needed, EOSLAN detects the OS/CPU, extracts and decompresses
+only that platform's files into `config/eoslan/natives/eos-1.20.1.3-<modversion>-<platform>/`, and
+loads them. Hosts and guests install the same mod; nothing else is needed.
 
 A release jar must contain EOS application credentials (see [EOS setup](docs/EOS_SETUP.md)). For
 local development you can instead create `config/eoslan/credentials.properties` in the game
@@ -72,7 +73,8 @@ pasted. A code is only valid while that hosting session is active.
 - **Connectivity:** EOS P2P with automatic NAT traversal and relay fallback (`AllowRelays`), using
   EOS SDK **1.20.1.3** (including the updated dcSCTP transport). Bundled SDK libraries: Windows x64
   (`EOSSDK-Win64-Shipping.dll`), Linux x64 (`libEOSSDK-Linux-Shipping.so`), Linux arm64
-  (`libEOSSDK-LinuxArm64-Shipping.so`), and macOS universal (`libEOSSDK-Mac-Shipping.dylib`).
+  (`libEOSSDK-LinuxArm64-Shipping.so`), and signed macOS x64/arm64 slices
+  (`libEOSSDK-Mac-Shipping.dylib`, shared library name, per-architecture files).
 - **Minecraft integration:** the host publishes the integrated singleplayer server on a local TCP
   port. A native bridge tunnels that TCP connection over EOS P2P. On the guest, a localhost TCP
   listener is created and Minecraft connects to it normally, so vanilla login, encryption, skins,
@@ -104,8 +106,9 @@ pasted. A code is only valid while that hosting session is active.
 - `native/src/platform.h`, `platform_win.cpp`, `platform_posix.cpp` – small OS abstraction
   (sockets, dynamic library loading, secure random, paths/logging, strings).
 - `scripts/build-native.bat`, `scripts/build-native.sh` – Windows and Linux/macOS native builds.
-- `third_party/` – bundled EOS SDK 1.20.1.3 headers/binaries for all supported platforms and Visual
-  C++ runtime DLLs (Windows only).
+- `third_party/` – EOS SDK 1.20.1.3 headers and xz-compressed binaries for all supported platforms,
+  plus xz-compressed Visual C++ runtime DLLs (Windows only). The small XZ for Java (0BSD) decoder
+  is shaded into the jar.
 - `.github/workflows/build.yml` – CI that builds native libraries on Linux/macOS runners and
   assembles the single multi-platform jar.
 - `docs/` – EOS setup, development/testing notes and the macOS manual test checklist.
@@ -132,11 +135,13 @@ bash gradlew build
 The mod jar is written to `build/libs/`. To embed EOS credentials in the jar, copy
 `eoslan.local.properties.example` to `eoslan.local.properties`, fill it in, and run the build.
 The checked-in `native/out/eoslan_native.dll` matches `native/src/`; rebuild it with
-`scripts\build-native.bat` after editing the native code. Local builds include whichever native
-outputs exist under `native/out/<platform>/`; the GitHub Actions workflow builds all platforms and
-assembles the single jar containing all of them. An optional repository secret
-`EOSLAN_CREDENTIALS` can contain the contents of `eoslan.local.properties` for release-style CI
-builds; no credentials are committed to the repository.
+`scripts\build-native.bat` after editing the native code. The Gradle `compressNatives` task
+xz-compresses each present bridge library, and only includes a platform group when its bridge exists
+under `native/out/`; local Windows builds therefore produce a small Windows-only jar, while the
+GitHub Actions workflow builds all platforms and assembles the single multi-platform jar. An
+optional repository secret `EOSLAN_CREDENTIALS` can contain the contents of
+`eoslan.local.properties` for release-style CI builds; no credentials are committed to the
+repository.
 
 ## Testing status
 
@@ -165,8 +170,10 @@ builds; no credentials are committed to the repository.
 - Supported platforms: Windows x64, Linux x64/arm64, macOS x64/arm64. Windows arm64 is not built or
   supported yet (the EOS SDK includes Windows arm64 libraries, but EOSLAN does not package them).
 - Linux builds require glibc 2.28 or newer (the CI baseline) and x86_64/aarch64.
-- macOS builds are ad-hoc signed rather than Developer ID signed/notarized. The EOS SDK dylib keeps
-  Epic's signature; extracted bridge files are ad-hoc signed.
+- macOS builds are ad-hoc signed rather than Developer ID signed/notarized. The EOS SDK dylib
+  slices keep Epic's signature; extracted bridge files are ad-hoc signed. Native libraries are
+  decompressed on first EOS use, which takes a moment and temporarily uses the LZMA dictionary
+  memory (8 MiB for the preset used).
 - Host and guest must use compatible Minecraft versions; the join code version is checked, and
   Minecraft itself enforces the game protocol version.
 - Requires an EOS application in a Live sandbox. Dev/Stage sandboxes reject Device ID login.
