@@ -38,15 +38,36 @@ dependencies {
 }
 
 def compressedNativesDir = layout.buildDirectory.dir("generated/natives")
-def bridgeNatives = [
+def targetPlatform = providers.gradleProperty("platform").orNull
+def allBridgeNatives = [
 	["native/out/eoslan_native.dll", "windows-x64/eoslan_native.dll", "x86"],
 	["native/out/linux-x64/libeoslan_native.so", "linux-x64/libeoslan_native.so", "x86"],
 	["native/out/linux-arm64/libeoslan_native.so", "linux-arm64/libeoslan_native.so", "arm64"],
 	["native/out/macos-x64/libeoslan_native.dylib", "macos-x64/libeoslan_native.dylib", "x86"],
 	["native/out/macos-arm64/libeoslan_native.dylib", "macos-arm64/libeoslan_native.dylib", "arm64"]
 ]
+def allThirdPartyNatives = [
+	["third_party/eos-sdk/bin/windows-x64", "natives/windows-x64", ["EOSSDK-Win64-Shipping.dll.xz", "xaudio2_9redist.dll.xz"], ["native/out/eoslan_native.dll"]],
+	["third_party/msvc", "natives/windows-x64", ["vcruntime140.dll.xz", "vcruntime140_1.dll.xz"], ["native/out/eoslan_native.dll"]],
+	["third_party/eos-sdk/bin/linux-x64", "natives/linux-x64", ["libEOSSDK-Linux-Shipping.so.xz"], ["native/out/linux-x64/libeoslan_native.so"]],
+	["third_party/eos-sdk/bin/linux-arm64", "natives/linux-arm64", ["libEOSSDK-LinuxArm64-Shipping.so.xz"], ["native/out/linux-arm64/libeoslan_native.so"]],
+	["third_party/eos-sdk/bin/macos-x64", "natives/macos-x64", ["libEOSSDK-Mac-Shipping.dylib.xz"], ["native/out/macos-x64/libeoslan_native.dylib"]],
+	["third_party/eos-sdk/bin/macos-arm64", "natives/macos-arm64", ["libEOSSDK-Mac-Shipping.dylib.xz"], ["native/out/macos-arm64/libeoslan_native.dylib"]]
+]
+if (targetPlatform != null) {
+	def knownPlatforms = allBridgeNatives.collect { it[1].substring(0, it[1].indexOf('/')) }
+	if (!knownPlatforms.contains(targetPlatform)) {
+		throw new GradleException("Unknown platform '${targetPlatform}'. Expected one of: ${knownPlatforms.join(', ')}")
+	}
+	def requiredBridge = allBridgeNatives.find { it[1].startsWith(targetPlatform + '/') }[0]
+	if (!file(requiredBridge).exists()) {
+		throw new GradleException("Missing native bridge ${requiredBridge} for platform ${targetPlatform}")
+	}
+}
+def bridgeNatives = targetPlatform ? allBridgeNatives.findAll { it[1].startsWith(targetPlatform + '/') } : allBridgeNatives
 
 tasks.register("compressNatives") {
+	inputs.property "platform", targetPlatform ?: "all"
 	inputs.files(bridgeNatives.collect { file(it[0]) }.findAll { it.exists() })
 	outputs.dir(compressedNativesDir)
 	doLast {
@@ -79,19 +100,13 @@ tasks.register("compressNatives") {
 processResources {
 	dependsOn tasks.named("compressNatives")
 	inputs.property "version", project.version
+	inputs.property "platform", targetPlatform ?: "all"
 	filesMatching("fabric.mod.json") {
 		expand "version": project.version
 	}
 	from(compressedNativesDir)
 
-	def thirdPartyNatives = [
-		["third_party/eos-sdk/bin/windows-x64", "natives/windows-x64", ["EOSSDK-Win64-Shipping.dll.xz", "xaudio2_9redist.dll.xz"], ["native/out/eoslan_native.dll"]],
-		["third_party/msvc", "natives/windows-x64", ["vcruntime140.dll.xz", "vcruntime140_1.dll.xz"], ["native/out/eoslan_native.dll"]],
-		["third_party/eos-sdk/bin/linux-x64", "natives/linux-x64", ["libEOSSDK-Linux-Shipping.so.xz"], ["native/out/linux-x64/libeoslan_native.so"]],
-		["third_party/eos-sdk/bin/linux-arm64", "natives/linux-arm64", ["libEOSSDK-LinuxArm64-Shipping.so.xz"], ["native/out/linux-arm64/libeoslan_native.so"]],
-		["third_party/eos-sdk/bin/macos-x64", "natives/macos-x64", ["libEOSSDK-Mac-Shipping.dylib.xz"], ["native/out/macos-x64/libeoslan_native.dylib"]],
-		["third_party/eos-sdk/bin/macos-arm64", "natives/macos-arm64", ["libEOSSDK-Mac-Shipping.dylib.xz"], ["native/out/macos-arm64/libeoslan_native.dylib"]]
-	]
+	def thirdPartyNatives = targetPlatform ? allThirdPartyNatives.findAll { it[1] == "natives/${targetPlatform}" } : allThirdPartyNatives
 	thirdPartyNatives.each { entry ->
 		if (file(entry[0]).exists() && entry[3].every { file(it).exists() }) {
 			from(entry[0]) {
@@ -124,6 +139,9 @@ java {
 }
 
 jar {
+	if (targetPlatform) {
+		archiveClassifier = targetPlatform
+	}
 	from("LICENSE") {
 		rename { "${it}_${project.base.archivesName.get()}" }
 	}

@@ -26,11 +26,22 @@ sees an ordinary connection to the host's normal integrated server.
 
 ## Installation
 
-Put the EOSLAN jar into your Minecraft instance's `mods` folder. The same jar contains the native
-libraries for all supported platforms, stored xz-compressed (LZMA2 + x86/ARM64 BCJ filters) to keep
-the download small. When EOS is first needed, EOSLAN detects the OS/CPU, extracts and decompresses
-only that platform's files into `config/eoslan/natives/eos-1.20.1.3-<modversion>-<platform>/`, and
-loads them. Hosts and guests install the same mod; nothing else is needed.
+Put one EOSLAN jar into your Minecraft instance's `mods` folder. Native libraries are stored
+xz-compressed (LZMA2 + x86/ARM64 BCJ filters) and are decompressed on first EOS use into
+`config/eoslan/natives/eos-1.20.1.3-<modversion>-<platform>/`.
+
+Two distribution styles are published:
+
+- `eoslan-<version>.jar` — the **universal jar** (~28.7 MiB) with native libraries for all
+  supported platforms. Use this if you want one file that works on any supported OS/CPU.
+- `eoslan-<version>-<platform>.jar` — **platform-specific jars** containing only that platform's
+  native libraries, still fully self-contained: `windows-x64` (~6.3 MB), `linux-x64` (~7.5 MB),
+  `linux-arm64` (~5.9 MB), `macos-x64` (~6.3 MB), and `macos-arm64` (~4.9 MB). Pick the matching
+  jar for your OS/CPU to avoid downloading the other platforms' EOS SDK binaries.
+
+The universal jar cannot be ~5 MB because the monolithic EOS SDK itself compresses to about
+4.7–7.2 MB per platform; the macOS arm64 platform jar is the configuration that lands below 5 MB.
+Hosts and guests install the same mod; nothing else is needed.
 
 A release jar must contain EOS application credentials (see [EOS setup](docs/EOS_SETUP.md)). For
 local development you can instead create `config/eoslan/credentials.properties` in the game
@@ -138,10 +149,12 @@ The checked-in `native/out/eoslan_native.dll` matches `native/src/`; rebuild it 
 `scripts\build-native.bat` after editing the native code. The Gradle `compressNatives` task
 xz-compresses each present bridge library, and only includes a platform group when its bridge exists
 under `native/out/`; local Windows builds therefore produce a small Windows-only jar, while the
-GitHub Actions workflow builds all platforms and assembles the single multi-platform jar. An
-optional repository secret `EOSLAN_CREDENTIALS` can contain the contents of
-`eoslan.local.properties` for release-style CI builds; no credentials are committed to the
-repository.
+GitHub Actions workflow builds all platforms and assembles the universal jar plus one
+platform-specific jar per supported platform. You can build a single-platform jar locally with
+`bash gradlew jar -Pplatform=macos-arm64` (other keys: `windows-x64`, `linux-x64`,
+`linux-arm64`, `macos-x64`). An optional repository secret `EOSLAN_CREDENTIALS` can contain the
+contents of `eoslan.local.properties` for release-style CI builds; no credentials are committed
+to the repository.
 
 ## Testing status
 

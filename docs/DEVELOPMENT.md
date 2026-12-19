@@ -84,6 +84,11 @@ gradlew.bat test
 Supported source targets: compile with `-Pminecraft_version=26.4.1` (default), `26.4`, `26.3`,
 `26.2`, or `26.1.2`.
 
+The universal mod jar is `build/libs/eoslan-<version>.jar`. To build a smaller self-contained jar
+for one platform, pass `-Pplatform=<key>` (`windows-x64`, `linux-x64`, `linux-arm64`, `macos-x64`,
+`macos-arm64`); this produces `build/libs/eoslan-<version>-<key>.jar` containing only that
+platform's native libraries. CI builds the universal jar plus all five platform jars.
+
 Rebuild the native bridge after changing `native/src/`:
 
 Windows:

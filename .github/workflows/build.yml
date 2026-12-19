@@ -209,6 +209,31 @@ jobs:
             unzip -p "$JAR" "$f" > /tmp/native.xz
             xz -t /tmp/native.xz || { echo "Invalid xz entry $f"; exit 1; }
           done
+      - name: Build platform-specific jars
+        run: |
+          declare -A files
+          files[windows-x64]="eoslan_native.dll EOSSDK-Win64-Shipping.dll xaudio2_9redist.dll vcruntime140.dll vcruntime140_1.dll"
+          files[linux-x64]="libeoslan_native.so libEOSSDK-Linux-Shipping.so"
+          files[linux-arm64]="libeoslan_native.so libEOSSDK-LinuxArm64-Shipping.so"
+          files[macos-x64]="libeoslan_native.dylib libEOSSDK-Mac-Shipping.dylib"
+          files[macos-arm64]="libeoslan_native.dylib libEOSSDK-Mac-Shipping.dylib"
+          for p in windows-x64 linux-x64 linux-arm64 macos-x64 macos-arm64; do
+            bash gradlew jar -Pplatform="$p" --rerun-tasks --console=plain
+            PJAR=$(find build/libs -maxdepth 1 -name "eoslan-*-$p.jar" | head -n 1)
+            test -n "$PJAR"
+            for name in ${files[$p]}; do
+              jar tf "$PJAR" | grep -qx "natives/$p/$name.xz" || { echo "Missing natives/$p/$name.xz in $PJAR"; exit 1; }
+            done
+            if jar tf "$PJAR" | grep '^natives/' | grep -vE "^natives/$p/|^natives/$"; then
+              echo "Unexpected platform native in $PJAR"
+              exit 1
+            fi
+            if jar tf "$PJAR" | grep -E '^natives/.*\.(so|dll|dylib)$'; then
+              echo "Uncompressed native binary in $PJAR"
+              exit 1
+            fi
+            echo "$(stat -c '%s' "$PJAR") bytes  $PJAR" >> "$GITHUB_STEP_SUMMARY"
+          done
       - uses: actions/upload-artifact@v4
         with:
           name: eoslan-jar
