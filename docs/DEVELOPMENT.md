@@ -95,8 +95,9 @@ scripts\build-native.bat
 
 The script uses Visual Studio's x64 environment (edit the `vcvars64.bat` path if your Visual Studio
 version/location differs), compiles `eoslan_native.cpp` and `platform_win.cpp`, and writes
-`native/out/eoslan_native.dll`. The bridge links the C runtime statically (`/MT`) and resolves EOS
-exports via `LoadLibraryExW` + `GetProcAddress`, so no EOS import library is needed.
+`native/out/eoslan_native.dll`. The bridge uses the shared MSVC runtime (`/MD`, already required by
+the EOS SDK on Windows), size optimization (`/O1 /GL` with `/LTCG /OPT:REF /OPT:ICF`), and resolves
+EOS exports via `LoadLibraryExW` + `GetProcAddress`, so no EOS import library is needed.
 
 Linux / macOS:
 
@@ -141,7 +142,8 @@ because EOS SDK 1.20.1.3 includes `libEOSSDK-LinuxArm64-Shipping.so`; no fake fa
 
 ### Unit tests
 
-`gradlew test` covers join-code round trips, normalization, CRC typo rejection and invalid input.
+`gradlew test` covers join-code round trips, normalization, CRC typo rejection, invalid input and
+platform/architecture detection (Windows/Linux/macOS x64/arm64 plus Rosetta and unsupported cases).
 
 ### Native crypto vector check
 

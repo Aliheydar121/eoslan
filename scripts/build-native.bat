@@ -7,19 +7,19 @@ if errorlevel 1 (
   exit /b 1
 )
 if not exist "%ROOT%\native\out" mkdir "%ROOT%\native\out"
-cl /nologo /c /std:c++20 /O2 /MT /EHsc /W3 /DUNICODE /D_WIN32_WINNT=0x0A00 ^
+cl /nologo /c /std:c++20 /O1 /MD /EHsc /W3 /GL /Gy /DUNICODE /D_WIN32_WINNT=0x0A00 ^
   /I"%ROOT%\third_party\eos-sdk\include" ^
   /I"%JAVA_HOME%\include" /I"%JAVA_HOME%\include\win32" ^
   "%ROOT%\native\src\eoslan_native.cpp" ^
   /Fo:"%ROOT%\native\out\eoslan_native.obj"
 if errorlevel 1 exit /b 1
-cl /nologo /c /std:c++20 /O2 /MT /EHsc /W3 /DUNICODE /D_WIN32_WINNT=0x0A00 ^
+cl /nologo /c /std:c++20 /O1 /MD /EHsc /W3 /GL /Gy /DUNICODE /D_WIN32_WINNT=0x0A00 ^
   /I"%ROOT%\third_party\eos-sdk\include" ^
   /I"%JAVA_HOME%\include" /I"%JAVA_HOME%\include\win32" ^
   "%ROOT%\native\src\platform_win.cpp" ^
   /Fo:"%ROOT%\native\out\platform_win.obj"
 if errorlevel 1 exit /b 1
-link /nologo /DLL /OUT:"%ROOT%\native\out\eoslan_native.dll" ^
+link /nologo /DLL /LTCG /OPT:REF /OPT:ICF /OUT:"%ROOT%\native\out\eoslan_native.dll" ^
   /IMPLIB:"%ROOT%\native\out\eoslan_native.lib" ^
   "%ROOT%\native\out\eoslan_native.obj" "%ROOT%\native\out\platform_win.obj" ^
   ws2_32.lib bcrypt.lib winmm.lib

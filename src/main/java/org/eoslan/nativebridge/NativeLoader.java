@@ -26,7 +26,7 @@ public final class NativeLoader {
     private static final Logger LOGGER = LoggerFactory.getLogger("EOSLAN");
     private static final String RESOURCE_ROOT = "/natives/";
 
-    private record Platform(
+    record Platform(
             String key,
             String bridgeFile,
             String eosFile,
@@ -36,7 +36,7 @@ public final class NativeLoader {
     ) {
     }
 
-    private record Detection(Platform platform, String error) {
+    record Detection(Platform platform, String error) {
     }
 
     private static final Detection DETECTION = detectPlatform();
@@ -58,6 +58,14 @@ public final class NativeLoader {
     private static Detection detectPlatform() {
         String os = System.getProperty("os.name", "").toLowerCase(Locale.ROOT);
         String arch = System.getProperty("os.arch", "").toLowerCase(Locale.ROOT);
+        boolean macX64 = (os.contains("mac") || os.contains("darwin"))
+                && (arch.equals("amd64") || arch.equals("x86_64"));
+        return detectPlatform(os, arch, macX64 && isRosettaX64());
+    }
+
+    static Detection detectPlatform(String osName, String archName, boolean rosetta) {
+        String os = osName.toLowerCase(Locale.ROOT);
+        String arch = archName.toLowerCase(Locale.ROOT);
         boolean x64 = arch.equals("amd64") || arch.equals("x86_64");
         boolean arm64 = arch.equals("aarch64") || arch.equals("arm64");
 
@@ -83,7 +91,6 @@ public final class NativeLoader {
 
         if (os.contains("mac") || os.contains("darwin")) {
             if (x64) {
-                boolean rosetta = isRosettaX64();
                 return new Detection(new Platform(
                         "macos-x64",
                         "libeoslan_native.dylib",
